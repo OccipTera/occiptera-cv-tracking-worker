@@ -1,0 +1,339 @@
+import os
+import sys
+import json
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from PIL import Image
+from sam2.build_sam import build_sam2_video_predictor # type: ignore
+from common import (
+    CHECKPOINT,
+    MODEL_CONFIG,
+    SAM2_ROOT,
+    get_frames,
+    load_classes,
+    mask_to_bbox,
+    bbox_to_yolo,
+)
+
+
+# Load object manifest
+def load_objects(objects_json):
+
+    with open(
+        objects_json,
+        "r",
+        encoding="utf-8",
+    ) as f:
+
+        objects = json.load(f)
+
+    object_classes = {}
+
+    for obj in objects:
+
+        object_id = int(obj["id"])
+
+        class_id = int(obj["class_id"])
+
+        object_classes[object_id] = class_id
+
+    return object_classes
+
+
+# Rebuild ONE frame's YOLO labels from ALL masks
+# This is important.
+# We don't want to destroy other objects when re-anchoring
+# one object.
+def rebuild_frame_labels(
+    frame_idx,
+    frame_path,
+    mask_dir,
+    labels_dir,
+    object_classes,
+):
+
+    with Image.open(frame_path) as image:
+
+        width, height = image.size
+
+    yolo_lines = []
+
+    # Find every object mask for this frame
+    pattern = f"{frame_idx:06d}_obj*.png"
+    mask_paths = sorted(mask_dir.glob(pattern))
+
+    for mask_path in mask_paths:
+        filename = mask_path.name
+
+        # Example:
+        #
+        # 000060_obj1.png
+        #
+        # Extract object ID.
+
+        try:
+            obj_id_text = filename.split("_obj", 1)[1].split(".", 1)[0]
+            obj_id = int(obj_id_text)
+
+        except Exception:
+            continue
+
+        if obj_id not in object_classes:
+            continue
+
+        class_id = object_classes[obj_id]
+        mask = np.array(Image.open(mask_path))
+        mask = mask > 0
+        bbox = mask_to_bbox(mask)
+        if bbox is None:
+
+            continue
+
+        cx, cy, bw, bh = bbox_to_yolo(
+            bbox,
+            width,
+            height,
+        )
+
+        yolo_lines.append(
+            f"{class_id} " f"{cx:.6f} " f"{cy:.6f} " f"{bw:.6f} " f"{bh:.6f}"
+        )
+
+    # Write labels
+    label_path = labels_dir / f"{frame_idx:06d}.txt"
+
+    with open(
+        label_path,
+        "w",
+        encoding="utf-8",
+    ) as f:
+        if yolo_lines:
+            f.write("\n".join(yolo_lines))
+            f.write("\n")
+
+
+def main():
+
+    # argv:
+    #
+    # 0 script
+    # 1 frames_dir
+    # 2 objects_json
+    # 3 classes_json
+    # 4 target_obj_id
+    # 5 target_class_id
+    # 6 start_frame
+    # 7 end_frame
+    # 8 x1
+    # 9 y1
+    # 10 x2
+    # 11 y2
+
+    if len(sys.argv) != 12:
+
+        print(
+            "Usage:\n"
+            "python reanchor_worker.py "
+            "<frames_dir> "
+            "<objects_json> "
+            "<classes_json> "
+            "<target_obj_id> "
+            "<target_class_id> "
+            "<start_frame> "
+            "<end_frame> "
+            "<x1> <y1> <x2> <y2>"
+        )
+
+        sys.exit(1)
+
+    frames_dir = sys.argv[1]
+    objects_json = sys.argv[2]
+    classes_json = sys.argv[3]
+    target_obj_id = int(sys.argv[4])
+    target_class_id = int(sys.argv[5])
+    start_frame = int(sys.argv[6])
+    end_frame = int(sys.argv[7])
+    x1 = int(sys.argv[8])
+    y1 = int(sys.argv[9])
+    x2 = int(sys.argv[10])
+    y2 = int(sys.argv[11])
+
+    # Validate
+    if end_frame < start_frame:
+        print("End frame must be >= start frame.")
+        sys.exit(1)
+
+    os.chdir(SAM2_ROOT)
+
+    frames = get_frames(frames_dir)
+
+    if not frames:
+        print("No image frames found.")
+        sys.exit(1)
+
+    if start_frame < 0:
+        print("Invalid start frame.")
+        sys.exit(1)
+
+    if start_frame >= len(frames):
+        print(f"Invalid start frame: {start_frame}")
+        sys.exit(1)
+
+    if end_frame >= len(frames):
+        print(f"Invalid end frame: {end_frame}")
+        sys.exit(1)
+
+    print(f"Found {len(frames)} frames.")
+    print(f"Object: {target_obj_id}")
+    class_names = load_classes(classes_json)
+    print(
+        f"Class: {target_class_id} " f"({class_names.get(target_class_id, 'unknown')})"
+    )
+
+    print(f"Range: {start_frame} -> {end_frame}")
+    print(f"New box: " f"({x1}, {y1}) -> ({x2}, {y2})")
+
+    # Objects
+    object_classes = load_objects(objects_json)
+
+    if target_obj_id not in object_classes:
+
+        print(f"Object {target_obj_id} " "not found in objects JSON.")
+
+        sys.exit(1)
+
+    # Device
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+
+    print(f"Device: {device}")
+
+    if device == "cuda":
+
+        print("GPU:", torch.cuda.get_device_name(0))
+
+    # Load SAM2
+    print("Loading SAM2 video predictor...")
+
+    predictor = build_sam2_video_predictor(
+        MODEL_CONFIG,
+        CHECKPOINT,
+        device=device,
+    )
+
+    print("SAM2 video predictor loaded.")
+
+    # Initialize video
+    print("Initializing video...")
+    inference_state = predictor.init_state(video_path=frames_dir)
+    print("Video initialized.")
+
+    # New anchor
+    box = np.array(
+        [
+            x1,
+            y1,
+            x2,
+            y2,
+        ],
+        dtype=np.float32,
+    )
+
+    predictor.add_new_points_or_box(
+        inference_state=inference_state,
+        frame_idx=start_frame,
+        obj_id=target_obj_id,
+        box=box,
+    )
+
+    print("New anchor added.")
+
+    # Output directories
+    output_dir = Path(frames_dir) / "dataset"
+    mask_dir = output_dir / "masks"
+    labels_dir = output_dir / "labels"
+
+    mask_dir.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    labels_dir.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    # Propagate ONLY through requested range
+    print()
+    print("Re-tracking corrected range...")
+    print(f"Frames {start_frame} -> {end_frame}")
+    processed = 0
+
+    for (
+        frame_idx,
+        out_obj_ids,
+        out_mask_logits,
+    ) in predictor.propagate_in_video(
+        inference_state,
+        start_frame_idx=start_frame,
+        reverse=False,
+    ):
+
+        # HARD STOP
+        # SAM2 may continue yielding frames after end_frame.
+        # Do NOT touch them.
+        if frame_idx > end_frame:
+            print(f"Reached end frame {end_frame}. " "Stopping.")
+            break
+
+        # Find target object
+        object_index = None
+
+        for i, obj_id in enumerate(out_obj_ids):
+            if int(obj_id) == target_obj_id:
+                object_index = i
+                break
+
+        if object_index is None:
+            print(f"Frame {frame_idx}: " "target object not returned.")
+            continue
+
+        # Mask
+        mask = out_mask_logits[object_index] > 0
+        mask = mask.squeeze()
+        mask = mask.detach().cpu().numpy().astype(np.uint8)
+
+        # Save target mask
+        # Only this object's mask is replaced.
+        mask_path = mask_dir / f"{frame_idx:06d}_" f"obj{target_obj_id}.png"
+        Image.fromarray(mask * 255).save(mask_path)
+
+        # Rebuild YOLO labels from ALL masks
+        # This preserves other objects.
+        rebuild_frame_labels(
+            frame_idx=frame_idx,
+            frame_path=frames[frame_idx],
+            mask_dir=mask_dir,
+            labels_dir=labels_dir,
+            object_classes=object_classes,
+        )
+
+        print(f"Frame {frame_idx}: " f"object {target_obj_id} " "mask + labels updated")
+
+        processed += 1
+
+    # Summary
+    print()
+    print("=" * 60)
+    print("RE-ANCHOR COMPLETE")
+    print("=" * 60)
+    print(f"Object: {target_obj_id}")
+    print(f"Range: {start_frame} -> {end_frame}")
+    print(f"Frames updated: {processed}")
+    print("Frames outside the requested range " "were not modified.")
+
+
+if __name__ == "__main__":
+    main()

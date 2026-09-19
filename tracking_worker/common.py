@@ -1,0 +1,63 @@
+"""Shared constants and helpers used by the SAM2 Docker worker entry points."""
+
+import json
+from pathlib import Path
+
+import numpy as np
+
+SAM2_ROOT = "/opt/sam2"
+CHECKPOINT = f"{SAM2_ROOT}/checkpoints/sam2.1_hiera_base_plus.pt"
+MODEL_CONFIG = "configs/sam2.1/sam2.1_hiera_b+.yaml"
+
+IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png")
+
+
+def load_classes(classes_json) -> dict[int, str]:
+    ##Load the class-id -> name manifest written by the GUI (see session.py),
+    ##so workers never rely on a hardcoded class list
+
+    with open(classes_json, "r", encoding="utf-8") as f:
+        data = json.load(f)
+
+    return {int(class_id): name for class_id, name in data.items()}
+
+
+def get_frames(frames_dir) -> list[Path]:
+    """Return numerically-named image frames in a directory, sorted by frame index."""
+
+    frames = []
+
+    for path in Path(frames_dir).iterdir():
+        if path.suffix.lower() not in IMAGE_SUFFIXES:
+            continue
+
+        try:
+            int(path.stem)
+        except ValueError:
+            continue
+
+        frames.append(path)
+
+    frames.sort(key=lambda p: int(p.stem))
+
+    return frames
+
+
+def mask_to_bbox(mask):
+    ys, xs = np.where(mask > 0)
+
+    if len(xs) == 0:
+        return None
+
+    return (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
+
+
+def bbox_to_yolo(bbox, width, height):
+    x1, y1, x2, y2 = bbox
+
+    cx = ((x1 + x2) / 2) / width
+    cy = ((y1 + y2) / 2) / height
+    bw = (x2 - x1) / width
+    bh = (y2 - y1) / height
+
+    return (cx, cy, bw, bh)
