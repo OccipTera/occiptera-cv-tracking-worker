@@ -2,6 +2,7 @@ import os
 import sys
 import json
 import xml.etree.ElementTree as ET
+import cv2  # Added OpenCV import for video processing
 
 import numpy as np
 import torch
@@ -18,7 +19,6 @@ from common import (
     mask_to_bbox,
     bbox_to_yolo,
 )
-
 
 def create_cvat_xml(
     output_dir, frame_files, frame_sizes, frame_annotations, class_names
@@ -80,20 +80,19 @@ def create_cvat_xml(
     tree.write(xml_path, encoding="utf-8", xml_declaration=True)
     return xml_path
 
-
 def main():
 
     if len(sys.argv) != 4:
         print("Usage:")
         print(
             "python multi_object_worker.py "
-            "<frames_dir> "
+            "<video_file> "
             "<objects_json> "
             "<classes_json>"
         )
         sys.exit(1)
 
-    frames_dir = sys.argv[1]
+    video_path = sys.argv[1]
     objects_json = sys.argv[2]
     classes_json = sys.argv[3]
 
@@ -109,8 +108,20 @@ def main():
 
     print(f"Objects: {len(objects)}")
 
-    # Frames
-    frame_files = [p.name for p in get_frames(frames_dir)]
+    # Video processing - replaced frame directory logic
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        print(f"Error: Could not open video file {video_path}")
+        sys.exit(1)
+
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+
+    print(f"Video: {total_frames} frames, {width}x{height}")
+
+    # Create synthetic frame files list for consistency with existing code
+    frame_files = [f"frame_{i:06d}.jpg" for i in range(total_frames)]
 
     if not frame_files:
         print("No image frames found.")
@@ -119,7 +130,7 @@ def main():
     print(f"Found {len(frame_files)} frames.")
 
     # Output
-    output_dir = os.path.join(frames_dir, "dataset")
+    output_dir = os.path.join(os.path.dirname(video_path), "dataset")
     mask_dir = os.path.join(output_dir, "masks")
     preview_dir = os.path.join(output_dir, "previews")
     labels_dir = os.path.join(output_dir, "labels")
@@ -141,7 +152,7 @@ def main():
 
     # Initialize
     print("Initializing video...")
-    inference_state = predictor.init_state(video_path=frames_dir)
+    inference_state = predictor.init_state(video_path=video_path)
     print("Video initialized.")
 
     # Add objects
@@ -164,10 +175,15 @@ def main():
         inference_state
     ):
 
-        # Load frame
-        frame_path = os.path.join(frames_dir, frame_files[frame_idx])
-        frame = Image.open(frame_path).convert("RGB")
-        frame_array = np.array(frame)
+        # Read from video instead of loading image file
+        success, frame_array = cap.read()
+        if not success:
+            print(f"Warning: Could not read frame {frame_idx}")
+            continue
+
+        # Convert BGR to RGB for PIL processing
+        frame_array = cv2.cvtColor(frame_array, cv2.COLOR_BGR2RGB)
+        frame = Image.fromarray(frame_array)
         image_width, image_height = frame.size
         frame_sizes[frame_idx] = (image_width, image_height)
 
@@ -175,7 +191,6 @@ def main():
         yolo_lines = []
         frame_annotations[frame_idx] = []
         overlay = frame_array.copy()
-
         # Objects
         for object_index, obj_id in enumerate(out_obj_ids):
 
@@ -261,6 +276,6 @@ def main():
     print(f"CVAT annotations: {annotations_path}")
     print(f"Total annotations: " f"{total_annotations}")
 
-
 if __name__ == "__main__":
     main()
+
