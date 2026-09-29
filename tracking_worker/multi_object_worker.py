@@ -94,6 +94,22 @@ def create_cvat_xml(
     tree.write(xml_path, encoding="utf-8", xml_declaration=True)
     return xml_path
 
+
+def write_empty_frame(
+    frame_idx, frame_path, preview_dir, labels_dir, frame_sizes, frame_annotations
+):
+    frame_array = cv2.imread(frame_path)
+    if frame_array is None:
+        raise RuntimeError(f"Could not read temporary frame {frame_path}")
+    frame_array = cv2.cvtColor(frame_array, cv2.COLOR_BGR2RGB)
+    frame_sizes[frame_idx] = (frame_array.shape[1], frame_array.shape[0])
+    frame_annotations[frame_idx] = []
+    Image.fromarray(frame_array).save(
+        os.path.join(preview_dir, f"{frame_idx:06d}.jpg"), quality=95
+    )
+    with open(os.path.join(labels_dir, f"{frame_idx:06d}.txt"), "w"):
+        pass
+
 def main():
 
     if len(sys.argv) not in (4, 5):
@@ -132,8 +148,24 @@ def main():
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    video_fps = float(cap.get(cv2.CAP_PROP_FPS))
+    if not np.isfinite(video_fps) or video_fps <= 0:
+        raise ValueError(f"Invalid video frame rate: {video_fps}")
 
-    print(f"Video: {total_frames} frames, {width}x{height}")
+    object_start_frames = {}
+    for obj in objects:
+        if obj.get("start_time") is not None:
+            start_frame = int(round(float(obj["start_time"]) * video_fps))
+        else:
+            start_frame = int(obj.get("start_frame", 0))
+        if start_frame < 0 or start_frame >= total_frames:
+            raise ValueError(
+                f"Object {obj['id']} seed frame {start_frame} is outside the video "
+                f"(0-{total_frames - 1})"
+            )
+        object_start_frames[obj["id"]] = start_frame
+
+    print(f"Video: {total_frames} frames, {width}x{height} at {video_fps:g} FPS")
 
     # Create synthetic frame files list for consistency with existing code
     frame_files = [f"frame_{i:06d}.jpg" for i in range(total_frames)]
@@ -204,6 +236,41 @@ def main():
             print(
                 f"Initializing video chunk {chunk_start}-{chunk_start + chunk_frame_count - 1}..."
             )
+            chunk_end = chunk_start + chunk_frame_count
+            active_objects = [
+                obj for obj in objects
+                if object_start_frames[obj["id"]] < chunk_end
+            ]
+            prompt_frames = {
+                obj["id"]: max(0, object_start_frames[obj["id"]] - chunk_start)
+                for obj in active_objects
+            }
+
+            if not active_objects:
+                for local_frame_idx in range(chunk_frame_count):
+                    write_empty_frame(
+                        chunk_start + local_frame_idx,
+                        os.path.join(chunk_dir, f"{local_frame_idx:06d}.jpg"),
+                        preview_dir,
+                        labels_dir,
+                        frame_sizes,
+                        frame_annotations,
+                    )
+                processed_frames += chunk_frame_count
+                print(f"Completed {processed_frames}/{total_frames} frames.")
+                continue
+
+            first_prompt_frame = min(prompt_frames.values())
+            for local_frame_idx in range(first_prompt_frame):
+                write_empty_frame(
+                    chunk_start + local_frame_idx,
+                    os.path.join(chunk_dir, f"{local_frame_idx:06d}.jpg"),
+                    preview_dir,
+                    labels_dir,
+                    frame_sizes,
+                    frame_annotations,
+                )
+
             inference_state = predictor.init_state(
                 video_path=chunk_dir,
                 offload_video_to_cpu=offload_video_to_cpu,
@@ -211,17 +278,18 @@ def main():
                 async_loading_frames=async_loading_frames,
             )
 
-            for obj in objects:
+            for obj in active_objects:
                 predictor.add_new_points_or_box(
                     inference_state=inference_state,
-                    frame_idx=0,
+                    frame_idx=prompt_frames[obj["id"]],
                     obj_id=obj["id"],
                     box=np.array(current_boxes[obj["id"]], dtype=np.float32),
                 )
 
             print(f"Video chunk {chunk_start}-{chunk_start + chunk_frame_count - 1} initialized.")
             for local_frame_idx, out_obj_ids, out_mask_logits in predictor.propagate_in_video(
-                inference_state
+                inference_state,
+                start_frame_idx=first_prompt_frame,
             ):
                 frame_idx = chunk_start + local_frame_idx
                 frame_path = os.path.join(chunk_dir, f"{local_frame_idx:06d}.jpg")
@@ -241,8 +309,10 @@ def main():
                 overlay = frame_array.copy()
                 for object_index, obj_id in enumerate(out_obj_ids):
 
-                    obj = next((candidate for candidate in objects if candidate["id"] == obj_id), None)
+                    obj = next((candidate for candidate in active_objects if candidate["id"] == obj_id), None)
                     if obj is None:
+                        continue
+                    if frame_idx < object_start_frames[obj_id]:
                         continue
 
                     mask = out_mask_logits[object_index] > 0
