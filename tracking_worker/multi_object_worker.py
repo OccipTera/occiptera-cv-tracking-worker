@@ -111,7 +111,9 @@ def write_empty_frame(
 
 def main():
 
-    if len(sys.argv) not in (5, 6):
+    # argv layout: [script, video, objects, classes, (output_dir), (model_id)]
+    # So valid total lengths are 4 (no optionals), 5 (output_dir) or 6 (both).
+    if len(sys.argv) not in (4, 5, 6):
         print("Usage:")
         print(
             "python multi_object_worker.py "
@@ -126,8 +128,10 @@ def main():
     video_path = sys.argv[1]
     objects_json = sys.argv[2]
     classes_json = sys.argv[3]
-    requested_output_dir = sys.argv[4] if len(sys.argv) == 5 else None
-    model_id = sys.argv[5] if len(sys.argv) == 6 else "base_plus"
+    # output_dir is present whenever a 4th argument was supplied, regardless of
+    # whether model_id (the 5th argument) is also present.
+    requested_output_dir = sys.argv[4] if len(sys.argv) >= 5 else None
+    model_id = sys.argv[5] if len(sys.argv) >= 6 else "base_plus"
     
     # Load the appropriate config directly based on model ID, without setting environment variables
     with open(objects_json, "r") as f:
@@ -186,6 +190,23 @@ def main():
     os.makedirs(mask_dir, exist_ok=True)
     os.makedirs(preview_dir, exist_ok=True)
     os.makedirs(labels_dir, exist_ok=True)
+
+    # Persist the intended per-object visibility range so downstream tools
+    # (e.g. the quality check) can validate the dataset without needing any
+    # in-memory job state that does not survive an API restart. Field names
+    # mirror ObjectTrack.to_dict() so the file is directly consumable.
+    objects_meta = [
+        {
+            "object_id": obj["id"],
+            "class_id": obj["class_id"],
+            "class_name": class_names.get(obj["class_id"], f"class_{obj['class_id']}"),
+            "start_frame": object_start_frames[obj["id"]],
+            "end_frame": total_frames - 1,
+        }
+        for obj in objects
+    ]
+    with open(os.path.join(output_dir, "objects.json"), "w") as f:
+        json.dump(objects_meta, f, indent=2)
 
     # Device
     device = "cuda" if torch.cuda.is_available() else "cpu"
