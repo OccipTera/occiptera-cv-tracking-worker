@@ -11,8 +11,6 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONPATH="/opt"
 
 ARG SAM2_GIT_REF=2b90b9f5ceec907a1c18123530e92e794ad901a4
-ARG SAM2_CHECKPOINT_URL=https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_base_plus.pt
-ARG SAM2_CHECKPOINT_NAME=sam2.1_hiera_base_plus.pt
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -53,10 +51,29 @@ RUN git fetch --depth 1 origin ${SAM2_GIT_REF} \
     && git checkout ${SAM2_GIT_REF} \
     && pip install --no-build-isolation --no-deps .
 
-RUN mkdir -p /opt/sam2/checkpoints \
-    && curl -fL --retry 3 --retry-delay 5 \
-    -o "/opt/sam2/checkpoints/${SAM2_CHECKPOINT_NAME}" \
-    "${SAM2_CHECKPOINT_URL}"
+# Download all three SAM2 models
+RUN mkdir -p /opt/sam2/checkpoints
+
+# Base+ model (default)
+ARG BASE_PLUS_URL=https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_base_plus.pt
+ARG BASE_PLUS_NAME=sam2.1_hiera_base_plus.pt
+RUN curl -fL --retry 3 --retry-delay 5 \
+    -o "/opt/sam2/checkpoints/${BASE_PLUS_NAME}" \
+    "${BASE_PLUS_URL}"
+
+# Large model 
+ARG LARGE_URL=https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_large.pt
+ARG LARGE_NAME=sam2.1_hiera_large.pt
+RUN curl -fL --retry 3 --retry-delay 5 \
+    -o "/opt/sam2/checkpoints/${LARGE_NAME}" \
+    "${LARGE_URL}"
+
+# Tiny model
+ARG TINY_URL=https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_tiny.pt
+ARG TINY_NAME=sam2.1_hiera_tiny.pt
+RUN curl -fL --retry 3 --retry-delay 5 \
+    -o "/opt/sam2/checkpoints/${TINY_NAME}" \
+    "${TINY_URL}"
 
 COPY workers/ /opt/workers/
 COPY tracking_service.py /opt/tracking_service.py

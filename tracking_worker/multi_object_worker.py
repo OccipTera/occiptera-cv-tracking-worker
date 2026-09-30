@@ -12,8 +12,7 @@ from PIL import Image
 from sam2.build_sam import build_sam2_video_predictor
 
 from common import (
-    CHECKPOINT,
-    MODEL_CONFIG,
+    MODEL_CONFIGS,
     SAM2_ROOT,
     get_frames,
     load_classes,
@@ -26,31 +25,31 @@ def create_cvat_xml(
 ):
     xml_path = os.path.join(output_dir, "annotations.xml")
     root = ET.Element("annotations")
-    
+
     # Fix the XML element creation (was malformed)
     version_element = ET.SubElement(root, "version")
     version_element.text = "1.1"
 
     meta = ET.SubElement(root, "meta")
     task = ET.SubElement(meta, "task")
-    
+
     name_element = ET.SubElement(task, "name")
     name_element.text = os.path.basename(os.path.dirname(output_dir))
-    
+
     labels = ET.SubElement(task, "labels")
 
     for class_id in sorted(class_names):
         label = ET.SubElement(labels, "label")
-        
+
         name_element = ET.SubElement(label, "name")
         name_element.text = class_names[class_id]
-        
+
         color_element = ET.SubElement(label, "color")
         color_element.text = "#ff0000"
-        
+
         type_element = ET.SubElement(label, "type")
         type_element.text = "rectangle"
-        
+
         attributes = ET.SubElement(label, "attributes")
 
     for frame_idx, filename in enumerate(frame_files):
@@ -112,13 +111,15 @@ def write_empty_frame(
 
 def main():
 
-    if len(sys.argv) not in (4, 5):
+    if len(sys.argv) not in (5, 6):
         print("Usage:")
         print(
             "python multi_object_worker.py "
             "<video_file> "
             "<objects_json> "
-            "<classes_json> [output_dir]"
+            "<classes_json> "
+            "[output_dir] "
+            "[model_id]"
         )
         sys.exit(1)
 
@@ -126,8 +127,9 @@ def main():
     objects_json = sys.argv[2]
     classes_json = sys.argv[3]
     requested_output_dir = sys.argv[4] if len(sys.argv) == 5 else None
-
-    # Load objects
+    model_id = sys.argv[5] if len(sys.argv) == 6 else "base_plus"
+    
+    # Load the appropriate config directly based on model ID, without setting environment variables
     with open(objects_json, "r") as f:
         objects = json.load(f)
 
@@ -194,7 +196,9 @@ def main():
     # SAM2
     print("Loading SAM2 video predictor...")
     os.chdir(SAM2_ROOT)
-    predictor = build_sam2_video_predictor(MODEL_CONFIG, CHECKPOINT, device=device)
+    
+    config_file = MODEL_CONFIGS.get(model_id, MODEL_CONFIGS["base_plus"])
+    predictor = build_sam2_video_predictor(config_file["config"], config_file["checkpoint"], device=device)
     print("SAM2 video predictor loaded.")
 
     # Annotation storage

@@ -6,8 +6,22 @@ from pathlib import Path
 import numpy as np
 
 SAM2_ROOT = "/opt/sam2"
-CHECKPOINT = f"{SAM2_ROOT}/checkpoints/sam2.1_hiera_base_plus.pt"
-MODEL_CONFIG = "configs/sam2.1/sam2.1_hiera_b+.yaml"
+
+# Map model IDs to checkpoint files and config paths
+MODEL_CONFIGS = {
+    "base_plus": {
+        "checkpoint": f"{SAM2_ROOT}/checkpoints/sam2.1_hiera_base_plus.pt",
+        "config": "configs/sam2.1/sam2.1_hiera_b+.yaml"
+    },
+    "large": {
+        "checkpoint": f"{SAM2_ROOT}/checkpoints/sam2.1_hiera_large.pt",
+        "config": "configs/sam2.1/sam2.1_hiera_l.yaml"
+    },
+    "tiny": {
+        "checkpoint": f"{SAM2_ROOT}/checkpoints/sam2.1_hiera_tiny.pt",
+        "config": "configs/sam2.1/sam2.1_hiera_t.yaml"
+    }
+}
 
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png")
 
