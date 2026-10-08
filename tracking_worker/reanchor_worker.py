@@ -9,8 +9,7 @@ import torch
 from PIL import Image
 from sam2.build_sam import build_sam2_video_predictor # type: ignore
 from common import (
-    CHECKPOINT,
-    MODEL_CONFIG,
+    MODEL_CONFIGS,
     SAM2_ROOT,
     get_frames,
     load_classes,
@@ -132,7 +131,7 @@ def main():
     # 10 x2
     # 11 y2
 
-    if len(sys.argv) != 12:
+    if len(sys.argv) not in (12, 13):
 
         print(
             "Usage:\n"
@@ -182,6 +181,8 @@ def main():
         print(f"Invalid start frame: {start_frame}")
         sys.exit(1)
 
+    if end_frame == -1:
+        end_frame = len(frames) - 1
     if end_frame >= len(frames):
         print(f"Invalid end frame: {end_frame}")
         sys.exit(1)
@@ -217,9 +218,10 @@ def main():
     # Load SAM2
     print("Loading SAM2 video predictor...")
 
+    model_config = MODEL_CONFIGS["base_plus"]
     predictor = build_sam2_video_predictor(
-        MODEL_CONFIG,
-        CHECKPOINT,
+        model_config["config"],
+        model_config["checkpoint"],
         device=device,
     )
 
@@ -251,9 +253,23 @@ def main():
     print("New anchor added.")
 
     # Output directories
-    output_dir = Path(frames_dir) / "dataset"
+    output_dir = Path(sys.argv[12]) if len(sys.argv) == 13 else Path(frames_dir) / "dataset"
     mask_dir = output_dir / "masks"
     labels_dir = output_dir / "labels"
+    exclusions_path = output_dir / "review" / "exclusions.json"
+    exclusions = {}
+    if exclusions_path.is_file():
+        with open(exclusions_path, "r", encoding="utf-8") as f:
+            exclusions = json.load(f)
+    ignored_frames = {
+        int(frame) for frame in exclusions.get("ignoredFrames", [])
+        if str(frame).isdigit()
+    }
+    not_visible = {
+        int(frame): {int(object_id) for object_id in object_ids}
+        for frame, object_ids in (exclusions.get("notVisible") or {}).items()
+        if str(frame).isdigit() and isinstance(object_ids, list)
+    }
 
     mask_dir.mkdir(
         parents=True,
@@ -287,6 +303,9 @@ def main():
         if frame_idx > end_frame:
             print(f"Reached end frame {end_frame}. " "Stopping.")
             break
+
+        if frame_idx in ignored_frames or target_obj_id in not_visible.get(frame_idx, set()):
+            continue
 
         # Find target object
         object_index = None
