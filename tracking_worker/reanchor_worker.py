@@ -9,12 +9,12 @@ import torch
 from PIL import Image
 from sam2.build_sam import build_sam2_video_predictor # type: ignore
 from common import (
-    MODEL_CONFIGS,
     SAM2_ROOT,
     get_frames,
     load_classes,
     mask_to_bbox,
     bbox_to_yolo,
+    resolve_model_config,
 )
 
 
@@ -130,8 +130,10 @@ def main():
     # 9 y1
     # 10 x2
     # 11 y2
+    # 12 [output_dir]
+    # 13 [model_id]
 
-    if len(sys.argv) not in (12, 13):
+    if len(sys.argv) not in (12, 13, 14):
 
         print(
             "Usage:\n"
@@ -143,7 +145,9 @@ def main():
             "<target_class_id> "
             "<start_frame> "
             "<end_frame> "
-            "<x1> <y1> <x2> <y2>"
+            "<x1> <y1> <x2> <y2> "
+            "[output_dir] "
+            "[model_id]"
         )
 
         sys.exit(1)
@@ -159,6 +163,7 @@ def main():
     y1 = int(sys.argv[9])
     x2 = int(sys.argv[10])
     y2 = int(sys.argv[11])
+    model_id = sys.argv[13] if len(sys.argv) >= 14 else "base_plus"
 
     # Validate
     if end_frame < start_frame:
@@ -215,10 +220,11 @@ def main():
 
         print("GPU:", torch.cuda.get_device_name(0))
 
-    # Load SAM2
+    # Load SAM2 — the same model that produced the original track.
     print("Loading SAM2 video predictor...")
 
-    model_config = MODEL_CONFIGS["base_plus"]
+    model_config = resolve_model_config(model_id)
+    print(f"Re-anchor model: {model_id or 'base_plus'}")
     predictor = build_sam2_video_predictor(
         model_config["config"],
         model_config["checkpoint"],

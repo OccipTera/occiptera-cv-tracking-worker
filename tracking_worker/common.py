@@ -26,6 +26,15 @@ MODEL_CONFIGS = {
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png")
 
 
+def resolve_model_config(model_id):
+    """Map a model id to its checkpoint/config entry.
+
+    Falls back to ``base_plus`` for missing or unknown ids so a legacy or
+    malformed job file still runs instead of crashing.
+    """
+    return MODEL_CONFIGS.get(model_id or "base_plus", MODEL_CONFIGS["base_plus"])
+
+
 def load_classes(classes_json) -> dict[int, str]:
     ##Load the class-id -> name manifest written by the GUI (see session.py),
     ##so workers never rely on a hardcoded class list
