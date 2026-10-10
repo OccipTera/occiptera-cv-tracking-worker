@@ -18,6 +18,8 @@ from common import (
     load_classes,
     mask_to_bbox,
     bbox_to_yolo,
+    format_yolo_line,
+    object_visible_at_frame,
 )
 
 def create_cvat_xml(
@@ -337,7 +339,7 @@ def main():
                     obj = next((candidate for candidate in active_objects if candidate["id"] == obj_id), None)
                     if obj is None:
                         continue
-                    if frame_idx < object_start_frames[obj_id]:
+                    if not object_visible_at_frame(frame_idx, object_start_frames, obj_id):
                         continue
 
                     mask = out_mask_logits[object_index] > 0
@@ -353,10 +355,7 @@ def main():
                     current_boxes[obj_id] = [float(value) for value in bbox]
                     class_id = obj["class_id"]
                     yolo = bbox_to_yolo(bbox, image_width, image_height)
-                    yolo_lines.append(
-                        f"{class_id} {yolo[0]:.6f} {yolo[1]:.6f} "
-                        f"{yolo[2]:.6f} {yolo[3]:.6f}"
-                    )
+                    yolo_lines.append(format_yolo_line(class_id, yolo))
                     frame_annotations[frame_idx].append(
                         {"object_id": obj_id, "class_id": class_id, "bbox": bbox}
                     )

@@ -84,3 +84,18 @@ def bbox_to_yolo(bbox, width, height):
     bh = (y2 - y1) / height
 
     return (cx, cy, bw, bh)
+
+
+def format_yolo_line(class_id, yolo):
+    """Format one YOLO label row: ``<class_id> <cx> <cy> <bw> <bh>`` (6 dp)."""
+    cx, cy, bw, bh = yolo
+    return f"{class_id} {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f}"
+
+
+def object_visible_at_frame(frame_idx, object_start_frames, obj_id):
+    """GAP rule: an object only appears from its start frame onward.
+
+    Objects absent from ``object_start_frames`` default to frame 0 (always
+    visible). Mirrors the inline check in the multi-object worker.
+    """
+    return frame_idx >= object_start_frames.get(obj_id, 0)
