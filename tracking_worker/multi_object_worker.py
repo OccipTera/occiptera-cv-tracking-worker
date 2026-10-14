@@ -20,6 +20,7 @@ from common import (
     bbox_to_yolo,
     format_yolo_line,
     object_visible_at_frame,
+    resolve_object_start_frames,
 )
 
 def create_cvat_xml(
@@ -160,18 +161,9 @@ def main():
     if not np.isfinite(video_fps) or video_fps <= 0:
         raise ValueError(f"Invalid video frame rate: {video_fps}")
 
-    object_start_frames = {}
-    for obj in objects:
-        if obj.get("start_time") is not None:
-            start_frame = int(round(float(obj["start_time"]) * video_fps))
-        else:
-            start_frame = int(obj.get("start_frame", 0))
-        if start_frame < 0 or start_frame >= total_frames:
-            raise ValueError(
-                f"Object {obj['id']} seed frame {start_frame} is outside the video "
-                f"(0-{total_frames - 1})"
-            )
-        object_start_frames[obj["id"]] = start_frame
+    # start_frame is authoritative (it is what the UI displays and what the
+    # user drew the box on); start_time is only a fallback for older payloads.
+    object_start_frames = resolve_object_start_frames(objects, video_fps, total_frames)
 
     print(f"Video: {total_frames} frames, {width}x{height} at {video_fps:g} FPS")
 

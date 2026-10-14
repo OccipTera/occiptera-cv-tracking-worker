@@ -99,3 +99,32 @@ def object_visible_at_frame(frame_idx, object_start_frames, obj_id):
     visible). Mirrors the inline check in the multi-object worker.
     """
     return frame_idx >= object_start_frames.get(obj_id, 0)
+
+
+def resolve_object_start_frames(objects, video_fps, total_frames):
+    """Resolve each object's seed frame, with ``start_frame`` authoritative.
+
+    ``start_frame`` is what the UI displays and what the user drew the box
+    on, so it wins whenever present. ``start_time`` is only a fallback for
+    older request payloads that predate the field; deriving the seed frame
+    from ``start_time * fps`` can diverge from the UI frame due to fps
+    rounding. Raises ``ValueError`` when a resolved frame is outside the
+    video.
+    """
+    object_start_frames = {}
+    for obj in objects:
+        raw_start_frame = obj.get("start_frame")
+        if raw_start_frame is None or not isinstance(raw_start_frame, int) or isinstance(raw_start_frame, bool):
+            if obj.get("start_time") is not None:
+                start_frame = int(round(float(obj["start_time"]) * video_fps))
+            else:
+                start_frame = 0
+        else:
+            start_frame = raw_start_frame
+        if start_frame < 0 or start_frame >= total_frames:
+            raise ValueError(
+                f"Object {obj['id']} seed frame {start_frame} is outside the video "
+                f"(0-{total_frames - 1})"
+            )
+        object_start_frames[obj["id"]] = start_frame
+    return object_start_frames
