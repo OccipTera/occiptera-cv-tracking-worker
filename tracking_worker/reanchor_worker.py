@@ -1,3 +1,4 @@
+import contextlib
 import os
 import sys
 import json
@@ -16,6 +17,25 @@ from common import (
     bbox_to_yolo,
     resolve_model_config,
 )
+
+
+def sam2_autocast(device):
+    """Context manager for SAM 2 inference dtypes.
+
+    The pinned SAM 2 ref stores mask-memory features in bfloat16
+    (``sam2_video_predictor.py`` casts ``maskmem_features`` to
+    ``torch.bfloat16``), while the checkpoint loads as float32. Without
+    autocast, the first memory-attention cross-attention after the prompt
+    frame feeds bfloat16 memory into the float32 ``v_proj`` Linear layer
+    and crashes with ``mat1 and mat2 must have the same dtype, but got
+    BFloat16 and Float``. Upstream SAM 2 runs inference under
+    ``torch.autocast("cuda", torch.bfloat16)`` (see its ``benchmark.py``);
+    doing the same keeps input, memory and weights in one dtype and halves
+    VRAM. On CPU there is no bfloat16 memory path, so plain float32 is used.
+    """
+    if device == "cuda":
+        return torch.autocast(device_type="cuda", dtype=torch.bfloat16)
+    return contextlib.nullcontext()
 
 
 # Load object manifest
@@ -235,7 +255,11 @@ def main():
 
     # Initialize video
     print("Initializing video...")
-    inference_state = predictor.init_state(video_path=frames_dir)
+    # Run SAM 2 inference under bfloat16 autocast on CUDA (upstream
+    # SAM 2 inference path) so the bfloat16 mask-memory features and
+    # the float32 weights agree inside F.linear. Plain float32 on CPU.
+    with sam2_autocast(device):
+        inference_state = predictor.init_state(video_path=frames_dir)
     print("Video initialized.")
 
     # New anchor
@@ -249,12 +273,13 @@ def main():
         dtype=np.float32,
     )
 
-    predictor.add_new_points_or_box(
-        inference_state=inference_state,
-        frame_idx=start_frame,
-        obj_id=target_obj_id,
-        box=box,
-    )
+    with sam2_autocast(device):
+        predictor.add_new_points_or_box(
+            inference_state=inference_state,
+            frame_idx=start_frame,
+            obj_id=target_obj_id,
+            box=box,
+        )
 
     print("New anchor added.")
 
@@ -293,61 +318,62 @@ def main():
     print(f"Frames {start_frame} -> {end_frame}")
     processed = 0
 
-    for (
-        frame_idx,
-        out_obj_ids,
-        out_mask_logits,
-    ) in predictor.propagate_in_video(
-        inference_state,
-        start_frame_idx=start_frame,
-        reverse=False,
-    ):
+    with sam2_autocast(device):
+        for (
+            frame_idx,
+            out_obj_ids,
+            out_mask_logits,
+        ) in predictor.propagate_in_video(
+            inference_state,
+            start_frame_idx=start_frame,
+            reverse=False,
+        ):
 
-        # HARD STOP
-        # SAM2 may continue yielding frames after end_frame.
-        # Do NOT touch them.
-        if frame_idx > end_frame:
-            print(f"Reached end frame {end_frame}. " "Stopping.")
-            break
-
-        if frame_idx in ignored_frames or target_obj_id in not_visible.get(frame_idx, set()):
-            continue
-
-        # Find target object
-        object_index = None
-
-        for i, obj_id in enumerate(out_obj_ids):
-            if int(obj_id) == target_obj_id:
-                object_index = i
+            # HARD STOP
+            # SAM2 may continue yielding frames after end_frame.
+            # Do NOT touch them.
+            if frame_idx > end_frame:
+                print(f"Reached end frame {end_frame}. " "Stopping.")
                 break
 
-        if object_index is None:
-            print(f"Frame {frame_idx}: " "target object not returned.")
-            continue
+            if frame_idx in ignored_frames or target_obj_id in not_visible.get(frame_idx, set()):
+                continue
 
-        # Mask
-        mask = out_mask_logits[object_index] > 0
-        mask = mask.squeeze()
-        mask = mask.detach().cpu().numpy().astype(np.uint8)
+            # Find target object
+            object_index = None
 
-        # Save target mask
-        # Only this object's mask is replaced.
-        mask_path = mask_dir / f"{frame_idx:06d}_" f"obj{target_obj_id}.png"
-        Image.fromarray(mask * 255).save(mask_path)
+            for i, obj_id in enumerate(out_obj_ids):
+                if int(obj_id) == target_obj_id:
+                    object_index = i
+                    break
 
-        # Rebuild YOLO labels from ALL masks
-        # This preserves other objects.
-        rebuild_frame_labels(
-            frame_idx=frame_idx,
-            frame_path=frames[frame_idx],
-            mask_dir=mask_dir,
-            labels_dir=labels_dir,
-            object_classes=object_classes,
-        )
+            if object_index is None:
+                print(f"Frame {frame_idx}: " "target object not returned.")
+                continue
 
-        print(f"Frame {frame_idx}: " f"object {target_obj_id} " "mask + labels updated")
+            # Mask
+            mask = out_mask_logits[object_index] > 0
+            mask = mask.squeeze()
+            mask = mask.detach().cpu().numpy().astype(np.uint8)
 
-        processed += 1
+            # Save target mask
+            # Only this object's mask is replaced.
+            mask_path = mask_dir / f"{frame_idx:06d}_" f"obj{target_obj_id}.png"
+            Image.fromarray(mask * 255).save(mask_path)
+
+            # Rebuild YOLO labels from ALL masks
+            # This preserves other objects.
+            rebuild_frame_labels(
+                frame_idx=frame_idx,
+                frame_path=frames[frame_idx],
+                mask_dir=mask_dir,
+                labels_dir=labels_dir,
+                object_classes=object_classes,
+            )
+
+            print(f"Frame {frame_idx}: " f"object {target_obj_id} " "mask + labels updated")
+
+            processed += 1
 
     # Summary
     print()

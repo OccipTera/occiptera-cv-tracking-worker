@@ -45,6 +45,22 @@ def load_classes(classes_json) -> dict[int, str]:
     return {int(class_id): name for class_id, name in data.items()}
 
 
+def canonicalize_class_names(class_names: dict[int, str]) -> dict[int, str]:
+    """Map each class ID to one unique CVAT label name.
+
+    Legacy jobs can contain multiple class IDs for the same label. Keep those
+    aliases pointed at one canonical label so CVAT receives unique names.
+    """
+    canonical_by_key = {}
+    names_by_id = {}
+    for class_id in sorted(class_names):
+        name = str(class_names[class_id]).strip() or f"class_{class_id}"
+        key = name.casefold()
+        canonical_by_key.setdefault(key, name)
+        names_by_id[class_id] = canonical_by_key[key]
+    return names_by_id
+
+
 def get_frames(frames_dir) -> list[Path]:
     """Return numerically-named image frames in a directory, sorted by frame index."""
 
@@ -127,4 +143,48 @@ def resolve_object_start_frames(objects, video_fps, total_frames):
                 f"(0-{total_frames - 1})"
             )
         object_start_frames[obj["id"]] = start_frame
+        anchors = obj.get("reanchors") or []
+        if not isinstance(anchors, list):
+            raise ValueError(f"Object {obj['id']} reanchors must be a list")
+        for anchor in anchors:
+            frame = anchor.get("frame") if isinstance(anchor, dict) else None
+            if not isinstance(frame, int) or isinstance(frame, bool):
+                raise ValueError(f"Object {obj['id']} reanchor frame must be an integer")
+            if frame < start_frame or frame >= total_frames:
+                raise ValueError(
+                    f"Object {obj['id']} reanchor frame {frame} is outside its "
+                    f"visible video range ({start_frame}-{total_frames - 1})"
+                )
     return object_start_frames
+
+
+def object_prompts_for_chunk(
+    objects,
+    object_start_frames,
+    current_boxes,
+    chunk_start,
+    chunk_end,
+):
+    """Return each object's prompt boxes that belong in the current video chunk.
+
+    Previously-started objects resume at the chunk boundary with their latest
+    tracked box. Explicit reanchors in the chunk are additional prompts for
+    that same object, not new object IDs.
+    """
+    prompts = []
+    for obj in objects:
+        object_id = obj["id"]
+        start_frame = object_start_frames[object_id]
+        if start_frame >= chunk_end:
+            continue
+        if start_frame >= chunk_start:
+            prompts.append((object_id, start_frame - chunk_start, obj["box"]))
+        else:
+            prompts.append((object_id, 0, current_boxes[object_id]))
+
+        for anchor in obj.get("reanchors") or []:
+            frame = anchor["frame"]
+            if chunk_start <= frame < chunk_end:
+                prompts.append((object_id, frame - chunk_start, anchor["box"]))
+
+    return sorted(prompts, key=lambda prompt: (prompt[1], prompt[0]))

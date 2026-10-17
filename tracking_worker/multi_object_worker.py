@@ -1,3 +1,4 @@
+import contextlib
 import os
 import sys
 import json
@@ -14,6 +15,7 @@ from sam2.build_sam import build_sam2_video_predictor
 from common import (
     MODEL_CONFIGS,
     SAM2_ROOT,
+    canonicalize_class_names,
     get_frames,
     load_classes,
     mask_to_bbox,
@@ -21,7 +23,28 @@ from common import (
     format_yolo_line,
     object_visible_at_frame,
     resolve_object_start_frames,
+    object_prompts_for_chunk,
 )
+
+
+def sam2_autocast(device):
+    """Context manager for SAM 2 inference dtypes.
+
+    The pinned SAM 2 ref stores mask-memory features in bfloat16
+    (``sam2_video_predictor.py`` casts ``maskmem_features`` to
+    ``torch.bfloat16``), while the checkpoint loads as float32. Without
+    autocast, the first memory-attention cross-attention after the prompt
+    frame feeds bfloat16 memory into the float32 ``v_proj`` Linear layer
+    and crashes with ``mat1 and mat2 must have the same dtype, but got
+    BFloat16 and Float``. Upstream SAM 2 runs inference under
+    ``torch.autocast("cuda", torch.bfloat16)`` (see its ``benchmark.py``);
+    doing the same keeps input, memory and weights in one dtype and halves
+    VRAM. On CPU there is no bfloat16 memory path, so plain float32 is used.
+    """
+    if device == "cuda":
+        return torch.autocast(device_type="cuda", dtype=torch.bfloat16)
+    return contextlib.nullcontext()
+
 
 def create_cvat_xml(
     output_dir, frame_files, frame_sizes, frame_annotations, class_names
@@ -41,11 +64,12 @@ def create_cvat_xml(
 
     labels = ET.SubElement(task, "labels")
 
-    for class_id in sorted(class_names):
+    label_names_by_id = canonicalize_class_names(class_names)
+    for label_name in dict.fromkeys(label_names_by_id.values()):
         label = ET.SubElement(labels, "label")
 
         name_element = ET.SubElement(label, "name")
-        name_element.text = class_names[class_id]
+        name_element.text = label_name
 
         color_element = ET.SubElement(label, "color")
         color_element.text = "#ff0000"
@@ -53,7 +77,7 @@ def create_cvat_xml(
         type_element = ET.SubElement(label, "type")
         type_element.text = "rectangle"
 
-        attributes = ET.SubElement(label, "attributes")
+        ET.SubElement(label, "attributes")
 
     for frame_idx, filename in enumerate(frame_files):
         width, height = frame_sizes[frame_idx]
@@ -74,7 +98,7 @@ def create_cvat_xml(
             class_id = annotation["class_id"]
             bbox = annotation["bbox"]
             xtl, ytl, xbr, ybr = bbox
-            label_name = class_names.get(class_id, f"class_{class_id}")
+            label_name = label_names_by_id.get(class_id, f"class_{class_id}")
             ET.SubElement(
                 image,
                 "box",
@@ -260,11 +284,6 @@ def main():
                 obj for obj in objects
                 if object_start_frames[obj["id"]] < chunk_end
             ]
-            prompt_frames = {
-                obj["id"]: max(0, object_start_frames[obj["id"]] - chunk_start)
-                for obj in active_objects
-            }
-
             if not active_objects:
                 for local_frame_idx in range(chunk_frame_count):
                     write_empty_frame(
@@ -279,7 +298,14 @@ def main():
                 print(f"Completed {processed_frames}/{total_frames} frames.")
                 continue
 
-            first_prompt_frame = min(prompt_frames.values())
+            chunk_prompts = object_prompts_for_chunk(
+                active_objects,
+                object_start_frames,
+                current_boxes,
+                chunk_start,
+                chunk_end,
+            )
+            first_prompt_frame = min(frame_idx for _, frame_idx, _ in chunk_prompts)
             for local_frame_idx in range(first_prompt_frame):
                 write_empty_frame(
                     chunk_start + local_frame_idx,
@@ -290,78 +316,82 @@ def main():
                     frame_annotations,
                 )
 
-            inference_state = predictor.init_state(
-                video_path=chunk_dir,
-                offload_video_to_cpu=offload_video_to_cpu,
-                offload_state_to_cpu=offload_state_to_cpu,
-                async_loading_frames=async_loading_frames,
-            )
-
-            for obj in active_objects:
-                predictor.add_new_points_or_box(
-                    inference_state=inference_state,
-                    frame_idx=prompt_frames[obj["id"]],
-                    obj_id=obj["id"],
-                    box=np.array(current_boxes[obj["id"]], dtype=np.float32),
+            # Run SAM 2 inference under bfloat16 autocast on CUDA (upstream
+            # SAM 2 inference path) so the bfloat16 mask-memory features and
+            # the float32 weights agree inside F.linear. Plain float32 on CPU.
+            with sam2_autocast(device):
+                inference_state = predictor.init_state(
+                    video_path=chunk_dir,
+                    offload_video_to_cpu=offload_video_to_cpu,
+                    offload_state_to_cpu=offload_state_to_cpu,
+                    async_loading_frames=async_loading_frames,
                 )
 
-            print(f"Video chunk {chunk_start}-{chunk_start + chunk_frame_count - 1} initialized.")
-            for local_frame_idx, out_obj_ids, out_mask_logits in predictor.propagate_in_video(
-                inference_state,
-                start_frame_idx=first_prompt_frame,
-            ):
-                frame_idx = chunk_start + local_frame_idx
-                frame_path = os.path.join(chunk_dir, f"{local_frame_idx:06d}.jpg")
-                frame_array = cv2.imread(frame_path)
-                if frame_array is None:
-                    print(f"Warning: Could not read temporary frame {frame_path}")
-                    continue
-
-                frame_array = cv2.cvtColor(frame_array, cv2.COLOR_BGR2RGB)
-                frame = Image.fromarray(frame_array)
-                image_width, image_height = frame.size
-                frame_sizes[frame_idx] = (image_width, image_height)
-
-                # Per-frame storage
-                yolo_lines = []
-                frame_annotations[frame_idx] = []
-                overlay = frame_array.copy()
-                for object_index, obj_id in enumerate(out_obj_ids):
-
-                    obj = next((candidate for candidate in active_objects if candidate["id"] == obj_id), None)
-                    if obj is None:
-                        continue
-                    if not object_visible_at_frame(frame_idx, object_start_frames, obj_id):
-                        continue
-
-                    mask = out_mask_logits[object_index] > 0
-                    mask = mask.squeeze().detach().cpu().numpy().astype(np.uint8)
-                    mask_path = os.path.join(mask_dir, f"{frame_idx:06d}_obj{obj_id}.png")
-                    Image.fromarray(mask * 255).save(mask_path)
-
-                    bbox = mask_to_bbox(mask)
-                    if bbox is None:
-                        print(f"Frame {frame_idx}: object {obj_id} empty")
-                        continue
-
-                    current_boxes[obj_id] = [float(value) for value in bbox]
-                    class_id = obj["class_id"]
-                    yolo = bbox_to_yolo(bbox, image_width, image_height)
-                    yolo_lines.append(format_yolo_line(class_id, yolo))
-                    frame_annotations[frame_idx].append(
-                        {"object_id": obj_id, "class_id": class_id, "bbox": bbox}
+                for object_id, frame_idx, bbox in chunk_prompts:
+                    predictor.add_new_points_or_box(
+                        inference_state=inference_state,
+                        frame_idx=frame_idx,
+                        obj_id=object_id,
+                        box=np.array(bbox, dtype=np.float32),
                     )
-                    overlay[mask == 1] = (
-                        overlay[mask == 1] * 0.5 + np.array([255, 0, 0]) * 0.5
-                    ).astype(np.uint8)
 
-                label_path = os.path.join(labels_dir, f"{frame_idx:06d}.txt")
-                with open(label_path, "w") as f:
-                    f.write("\n".join(yolo_lines))
+                print(f"Video chunk {chunk_start}-{chunk_start + chunk_frame_count - 1} initialized.")
+                for local_frame_idx, out_obj_ids, out_mask_logits in predictor.propagate_in_video(
+                    inference_state,
+                    start_frame_idx=first_prompt_frame,
+                ):
+                    frame_idx = chunk_start + local_frame_idx
+                    frame_path = os.path.join(chunk_dir, f"{local_frame_idx:06d}.jpg")
+                    frame_array = cv2.imread(frame_path)
+                    if frame_array is None:
+                        print(f"Warning: Could not read temporary frame {frame_path}")
+                        continue
 
-                preview_path = os.path.join(preview_dir, f"{frame_idx:06d}.jpg")
-                Image.fromarray(overlay).save(preview_path, quality=95)
-                print(f"Frame {frame_idx}: {len(yolo_lines)} objects")
+                    frame_array = cv2.cvtColor(frame_array, cv2.COLOR_BGR2RGB)
+                    frame = Image.fromarray(frame_array)
+                    image_width, image_height = frame.size
+                    frame_sizes[frame_idx] = (image_width, image_height)
+
+                    # Per-frame storage
+                    yolo_lines = []
+                    frame_annotations[frame_idx] = []
+                    overlay = frame_array.copy()
+                    for object_index, obj_id in enumerate(out_obj_ids):
+
+                        obj = next((candidate for candidate in active_objects if candidate["id"] == obj_id), None)
+                        if obj is None:
+                            continue
+                        if not object_visible_at_frame(frame_idx, object_start_frames, obj_id):
+                            continue
+
+                        mask = out_mask_logits[object_index] > 0
+                        mask = mask.squeeze().detach().cpu().numpy().astype(np.uint8)
+                        mask_path = os.path.join(mask_dir, f"{frame_idx:06d}_obj{obj_id}.png")
+                        Image.fromarray(mask * 255).save(mask_path)
+
+                        bbox = mask_to_bbox(mask)
+                        if bbox is None:
+                            print(f"Frame {frame_idx}: object {obj_id} empty")
+                            continue
+
+                        current_boxes[obj_id] = [float(value) for value in bbox]
+                        class_id = obj["class_id"]
+                        yolo = bbox_to_yolo(bbox, image_width, image_height)
+                        yolo_lines.append(format_yolo_line(class_id, yolo))
+                        frame_annotations[frame_idx].append(
+                            {"object_id": obj_id, "class_id": class_id, "bbox": bbox}
+                        )
+                        overlay[mask == 1] = (
+                            overlay[mask == 1] * 0.5 + np.array([255, 0, 0]) * 0.5
+                        ).astype(np.uint8)
+
+                    label_path = os.path.join(labels_dir, f"{frame_idx:06d}.txt")
+                    with open(label_path, "w") as f:
+                        f.write("\n".join(yolo_lines))
+
+                    preview_path = os.path.join(preview_dir, f"{frame_idx:06d}.jpg")
+                    Image.fromarray(overlay).save(preview_path, quality=95)
+                    print(f"Frame {frame_idx}: {len(yolo_lines)} objects")
 
             del inference_state
             if device == "cuda":
@@ -395,4 +425,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
