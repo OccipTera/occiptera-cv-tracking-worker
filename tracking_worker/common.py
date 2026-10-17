@@ -1,9 +1,11 @@
 """Shared constants and helpers used by the SAM2 Docker worker entry points."""
 
+import contextlib
 import json
 from pathlib import Path
 
 import numpy as np
+import torch
 
 SAM2_ROOT = "/opt/sam2"
 
@@ -33,6 +35,25 @@ def resolve_model_config(model_id):
     malformed job file still runs instead of crashing.
     """
     return MODEL_CONFIGS.get(model_id or "base_plus", MODEL_CONFIGS["base_plus"])
+
+
+def sam2_autocast(device):
+    """Context manager for SAM 2 inference dtypes.
+
+    The pinned SAM 2 ref stores mask-memory features in bfloat16
+    (``sam2_video_predictor.py`` casts ``maskmem_features`` to
+    ``torch.bfloat16``), while the checkpoint loads as float32. Without
+    autocast, the first memory-attention cross-attention after the prompt
+    frame feeds bfloat16 memory into the float32 ``v_proj`` Linear layer
+    and crashes with ``mat1 and mat2 must have the same dtype, but got
+    BFloat16 and Float``. Upstream SAM 2 runs inference under
+    ``torch.autocast("cuda", torch.bfloat16)`` (see its ``benchmark.py``);
+    doing the same keeps input, memory and weights in one dtype and halves
+    VRAM. On CPU there is no bfloat16 memory path, so plain float32 is used.
+    """
+    if device == "cuda":
+        return torch.autocast(device_type="cuda", dtype=torch.bfloat16)
+    return contextlib.nullcontext()
 
 
 def load_classes(classes_json) -> dict[int, str]:
@@ -150,10 +171,14 @@ def resolve_object_start_frames(objects, video_fps, total_frames):
             frame = anchor.get("frame") if isinstance(anchor, dict) else None
             if not isinstance(frame, int) or isinstance(frame, bool):
                 raise ValueError(f"Object {obj['id']} reanchor frame must be an integer")
-            if frame < start_frame or frame >= total_frames:
+            if frame <= start_frame or frame >= total_frames:
+                # A reanchor at the start frame is redundant with the initial
+                # box (both would prompt the same object at the same frame);
+                # earlier frames are outside the object's visible range.
                 raise ValueError(
-                    f"Object {obj['id']} reanchor frame {frame} is outside its "
-                    f"visible video range ({start_frame}-{total_frames - 1})"
+                    f"Object {obj['id']} reanchor frame {frame} must be strictly "
+                    f"after its start frame {start_frame} and inside the video "
+                    f"({start_frame + 1}-{total_frames - 1})"
                 )
     return object_start_frames
 

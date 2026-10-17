@@ -1,4 +1,3 @@
-import contextlib
 import os
 import sys
 import json
@@ -16,26 +15,8 @@ from common import (
     mask_to_bbox,
     bbox_to_yolo,
     resolve_model_config,
+    sam2_autocast,
 )
-
-
-def sam2_autocast(device):
-    """Context manager for SAM 2 inference dtypes.
-
-    The pinned SAM 2 ref stores mask-memory features in bfloat16
-    (``sam2_video_predictor.py`` casts ``maskmem_features`` to
-    ``torch.bfloat16``), while the checkpoint loads as float32. Without
-    autocast, the first memory-attention cross-attention after the prompt
-    frame feeds bfloat16 memory into the float32 ``v_proj`` Linear layer
-    and crashes with ``mat1 and mat2 must have the same dtype, but got
-    BFloat16 and Float``. Upstream SAM 2 runs inference under
-    ``torch.autocast("cuda", torch.bfloat16)`` (see its ``benchmark.py``);
-    doing the same keeps input, memory and weights in one dtype and halves
-    VRAM. On CPU there is no bfloat16 memory path, so plain float32 is used.
-    """
-    if device == "cuda":
-        return torch.autocast(device_type="cuda", dtype=torch.bfloat16)
-    return contextlib.nullcontext()
 
 
 # Load object manifest
