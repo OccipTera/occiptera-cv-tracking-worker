@@ -27,7 +27,7 @@ from common import (
 )
 
 
-def create_cvat_xml(
+def create_annotations_xml(
     output_dir, frame_files, frame_sizes, frame_annotations, class_names
 ):
     xml_path = os.path.join(output_dir, "annotations.xml")
@@ -389,11 +389,11 @@ def main():
 
     cap.release()
 
-    # CVAT XML
+    # Annotations XML (CVAT 1.1 image-task format — a standard, plain artifact)
     print()
-    print("Generating CVAT annotations...")
+    print("Generating annotations...")
 
-    annotations_path = create_cvat_xml(
+    annotations_path = create_annotations_xml(
         output_dir=output_dir,
         frame_files=frame_files,
         frame_sizes=frame_sizes,
@@ -405,10 +405,10 @@ def main():
     total_annotations = sum(len(items) for items in frame_annotations.values())
 
     print()
-    print("Tracking + YOLO + CVAT generation complete.")
+    print("Tracking + YOLO + annotations generation complete.")
     print(f"Dataset: {output_dir}")
     print(f"YOLO labels: {labels_dir}")
-    print(f"CVAT annotations: {annotations_path}")
+    print(f"Annotations: {annotations_path}")
     print(f"Total annotations: " f"{total_annotations}")
 
 if __name__ == "__main__":

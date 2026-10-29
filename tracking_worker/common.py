@@ -67,10 +67,11 @@ def load_classes(classes_json) -> dict[int, str]:
 
 
 def canonicalize_class_names(class_names: dict[int, str]) -> dict[int, str]:
-    """Map each class ID to one unique CVAT label name.
+    """Map each class ID to one unique label name.
 
     Legacy jobs can contain multiple class IDs for the same label. Keep those
-    aliases pointed at one canonical label so CVAT receives unique names.
+    aliases pointed at one canonical label so the annotations receive unique
+    names.
     """
     canonical_by_key = {}
     names_by_id = {}
