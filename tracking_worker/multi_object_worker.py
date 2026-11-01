@@ -103,11 +103,12 @@ def create_annotations_xml(
 
 
 def write_empty_frame(
-    frame_idx, frame_path, preview_dir, labels_dir, frame_sizes, frame_annotations
+    frame_idx, frame_array, preview_dir, labels_dir, frame_sizes, frame_annotations
 ):
-    frame_array = cv2.imread(frame_path)
-    if frame_array is None:
-        raise RuntimeError(f"Could not read temporary frame {frame_path}")
+    """Write a preview + empty label row for a frame with no tracked objects.
+
+    ``frame_array`` is the already-decoded BGR frame, so no disk re-read.
+    """
     frame_array = cv2.cvtColor(frame_array, cv2.COLOR_BGR2RGB)
     frame_sizes[frame_idx] = (frame_array.shape[1], frame_array.shape[0])
     frame_annotations[frame_idx] = []
@@ -235,8 +236,14 @@ def main():
         obj["id"]: [float(value) for value in obj["box"]] for obj in objects
     }
     chunk_size = max(1, int(os.environ.get("SAM2_TRACKING_CHUNK_SIZE", "360")))
-    offload_video_to_cpu = device != "cuda"
-    offload_state_to_cpu = device != "cuda"
+    # The mask-memory bank is stored per object per frame (~10MB each at
+    # 1024x1024). Keeping it on the GPU for every object in a chunk is what
+    # makes multi-object runs exhaust VRAM (5 objects x 360 frames ~ 18GB);
+    # CPU state offload costs only a few fps and makes VRAM usage flat with
+    # object count. Video frames stay offloaded too; async loading overlaps
+    # frame decode with inference on CUDA.
+    offload_video_to_cpu = True
+    offload_state_to_cpu = True
     async_loading_frames = device == "cuda"
     print(
         "SAM2 memory mode: "
@@ -251,15 +258,19 @@ def main():
     while processed_frames < total_frames:
         chunk_start = processed_frames
         with tempfile.TemporaryDirectory(prefix="sam2-frames-") as chunk_dir:
-            chunk_frame_count = 0
-            while chunk_frame_count < chunk_size:
+            # BGR frames decoded once per chunk: written as JPEGs for SAM 2
+            # and reused directly for previews/empty frames, so the video is
+            # never decoded (or re-read from disk) a second time.
+            chunk_arrays: list[np.ndarray] = []
+            while len(chunk_arrays) < chunk_size:
                 success, frame_array = cap.read()
                 if not success:
                     break
-                chunk_path = os.path.join(chunk_dir, f"{chunk_frame_count:06d}.jpg")
+                chunk_path = os.path.join(chunk_dir, f"{len(chunk_arrays):06d}.jpg")
                 if not cv2.imwrite(chunk_path, frame_array):
                     raise RuntimeError(f"Could not write temporary frame {chunk_path}")
-                chunk_frame_count += 1
+                chunk_arrays.append(frame_array)
+            chunk_frame_count = len(chunk_arrays)
 
             if chunk_frame_count == 0:
                 break
@@ -276,7 +287,7 @@ def main():
                 for local_frame_idx in range(chunk_frame_count):
                     write_empty_frame(
                         chunk_start + local_frame_idx,
-                        os.path.join(chunk_dir, f"{local_frame_idx:06d}.jpg"),
+                        chunk_arrays[local_frame_idx],
                         preview_dir,
                         labels_dir,
                         frame_sizes,
@@ -297,7 +308,7 @@ def main():
             for local_frame_idx in range(first_prompt_frame):
                 write_empty_frame(
                     chunk_start + local_frame_idx,
-                    os.path.join(chunk_dir, f"{local_frame_idx:06d}.jpg"),
+                    chunk_arrays[local_frame_idx],
                     preview_dir,
                     labels_dir,
                     frame_sizes,
@@ -329,15 +340,12 @@ def main():
                     start_frame_idx=first_prompt_frame,
                 ):
                     frame_idx = chunk_start + local_frame_idx
-                    frame_path = os.path.join(chunk_dir, f"{local_frame_idx:06d}.jpg")
-                    frame_array = cv2.imread(frame_path)
-                    if frame_array is None:
-                        print(f"Warning: Could not read temporary frame {frame_path}")
+                    if local_frame_idx >= len(chunk_arrays):
+                        print(f"Warning: no decoded frame for index {frame_idx}")
                         continue
-
+                    frame_array = chunk_arrays[local_frame_idx]
                     frame_array = cv2.cvtColor(frame_array, cv2.COLOR_BGR2RGB)
-                    frame = Image.fromarray(frame_array)
-                    image_width, image_height = frame.size
+                    image_height, image_width = frame_array.shape[:2]
                     frame_sizes[frame_idx] = (image_width, image_height)
 
                     # Per-frame storage
@@ -381,9 +389,10 @@ def main():
                     Image.fromarray(overlay).save(preview_path, quality=95)
                     print(f"Frame {frame_idx}: {len(yolo_lines)} objects")
 
+            # With state offloaded to CPU the GPU cache is small and stable;
+            # calling empty_cache() here would only force re-allocation and a
+            # device sync between chunks.
             del inference_state
-            if device == "cuda":
-                torch.cuda.empty_cache()
             processed_frames += chunk_frame_count
             print(f"Completed {processed_frames}/{total_frames} frames.")
 

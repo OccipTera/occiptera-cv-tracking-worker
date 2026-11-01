@@ -239,8 +239,16 @@ def main():
     # Run SAM 2 inference under bfloat16 autocast on CUDA (upstream
     # SAM 2 inference path) so the bfloat16 mask-memory features and
     # the float32 weights agree inside F.linear. Plain float32 on CPU.
+    # State offload keeps the per-frame mask-memory bank in CPU RAM so a
+    # long re-anchor range cannot exhaust VRAM (same rationale as the
+    # multi-object worker).
     with sam2_autocast(device):
-        inference_state = predictor.init_state(video_path=frames_dir)
+        inference_state = predictor.init_state(
+            video_path=frames_dir,
+            offload_video_to_cpu=True,
+            offload_state_to_cpu=True,
+            async_loading_frames=device == "cuda",
+        )
     print("Video initialized.")
 
     # New anchor
