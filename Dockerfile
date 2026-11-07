@@ -42,7 +42,9 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     hydra-core==1.3.5 \
     iopath==0.1.10 \
     tqdm==4.70.0 \
-    decord==0.6.0
+    decord==0.6.0 \
+    azure-storage-blob==12.25.0 \
+    azure-identity==1.25.1
 
 WORKDIR /opt
 RUN git clone --depth 1 https://github.com/facebookresearch/sam2.git /opt/sam2
@@ -77,6 +79,9 @@ RUN curl -fL --retry 3 --retry-delay 5 \
 
 COPY workers/ /opt/workers/
 COPY tracking_service.py /opt/tracking_service.py
+COPY sam2_api/blob/ /opt/sam2_api/blob/
+COPY sam2_api/config/__init__.py /opt/sam2_api/config/__init__.py
+COPY sam2_api/config/settings.json /opt/sam2_api/config/settings.json
 
 RUN mkdir -p /opt/tracking_jobs
 
