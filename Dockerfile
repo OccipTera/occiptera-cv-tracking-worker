@@ -78,9 +78,9 @@ RUN curl -fL --retry 3 --retry-delay 5 \
     "${TINY_URL}"
 
 COPY workers/ /opt/workers/
-COPY sam2_api/blob/ /opt/sam2_api/blob/
-COPY sam2_api/config/__init__.py /opt/sam2_api/config/__init__.py
-COPY sam2_api/config/settings.json /opt/sam2_api/config/settings.json
+COPY tracking_api/blob/ /opt/tracking_api/blob/
+COPY tracking_api/config/__init__.py /opt/tracking_api/config/__init__.py
+COPY tracking_api/config/settings.json /opt/tracking_api/config/settings.json
 
 RUN mkdir -p /opt/tracking_jobs
 

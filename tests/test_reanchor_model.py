@@ -6,7 +6,7 @@ that carry no ``modelId``.
 """
 
 from common import MODEL_CONFIGS, resolve_model_config
-from sam2_api.models import ObjectTrack
+from tracking_api.models import ObjectTrack
 
 
 def test_selects_large_when_requested():
