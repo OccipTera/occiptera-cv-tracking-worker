@@ -77,7 +77,7 @@ def run_tracking(ctx: RunContext) -> dict:
             )
             finished = threading.Event()
             threading.Thread(
-                target=_stop_child_on_cancel,
+                target=stop_child_on_cancel,
                 args=(ctx, process, finished, log_file, job_id, tenant_id),
                 daemon=True,
             ).start()
@@ -154,7 +154,7 @@ def run_tracking(ctx: RunContext) -> dict:
             legacy._remove_cached_video(request, job_id)
 
 
-def _stop_child_on_cancel(ctx, process, finished, log_file, job_id, tenant_id) -> None:
+def stop_child_on_cancel(ctx, process, finished, log_file, job_id, tenant_id) -> None:
     """Terminate the model process when the run is cancelled (or the lease is lost)."""
     while not finished.is_set():
         if ctx.cancel_event.wait(0.5):
