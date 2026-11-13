@@ -49,3 +49,30 @@ def test_object_track_round_trips_additional_frame_prompts():
     assert track.to_dict()["reanchors"] == [
         {"frame": 30, "bbox": {"x1": 5.0, "y1": 6.0, "x2": 15.0, "y2": 16.0}},
     ]
+
+
+# --- D4: the dataset dir (argv[12]) must be honoured with or without a model id ---
+
+from pathlib import Path
+
+from common import resolve_reanchor_output_dir
+
+
+def _argv(n_extra: int) -> list[str]:
+    base = ["w", "frames", "o.json", "c.json", "1", "0", "5", "9", "1", "2", "3", "4"]
+    extra = ["/data/dataset", "large"][:n_extra]
+    return base + extra
+
+
+def test_output_dir_used_when_only_dataset_dir_passed():
+    assert resolve_reanchor_output_dir(_argv(1), "/tmp/frames") == Path("/data/dataset")
+
+
+def test_output_dir_used_when_model_id_also_passed():
+    # The service always passes both (len(argv) == 14); this used to fall back
+    # to the scratch dir, so the re-anchor changed nothing.
+    assert resolve_reanchor_output_dir(_argv(2), "/tmp/frames") == Path("/data/dataset")
+
+
+def test_output_dir_falls_back_to_scratch_without_it():
+    assert resolve_reanchor_output_dir(_argv(0), "/tmp/frames") == Path("/tmp/frames/dataset")
