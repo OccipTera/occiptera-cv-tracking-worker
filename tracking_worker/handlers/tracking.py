@@ -19,6 +19,7 @@ from collections import deque
 from pathlib import Path
 
 from common_logging.worker_log import WorkerEventMapper
+from workers.events import legacy_sink
 from workers.runner import Cancelled, NonRetryable, RunContext
 from workers.services import tracking_service as legacy
 
@@ -34,6 +35,14 @@ _VIDEO_LINE = re.compile(r"Video: (\d+) frames")
 
 
 def run_tracking(ctx: RunContext) -> dict:
+    legacy.EVENT_SINK = legacy_sink(ctx.emit, "tracking")
+    try:
+        return _run_tracking(ctx)
+    finally:
+        legacy.EVENT_SINK = None
+
+
+def _run_tracking(ctx: RunContext) -> dict:
     request = dict(ctx.request)
     job_id = str(request["job_id"])
     tenant_id = request.get("tenant_id")
