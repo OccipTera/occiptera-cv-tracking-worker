@@ -78,16 +78,30 @@ RUN curl -fL --retry 3 --retry-delay 5 \
     -o "/opt/sam2/checkpoints/${TINY_NAME}" \
     "${TINY_URL}"
 
+# Packages the queue worker needs beyond the SAM 2 stack (its handlers import
+# parts of the API package). A new layer after the heavy ones keeps them cached.
+COPY requirements_worker.txt /tmp/requirements_worker.txt
+RUN --mount=type=cache,target=/root/.cache/pip     pip install -r /tmp/requirements_worker.txt
+
+# Worker code and the packages it imports. Tests are excluded by .dockerignore.
 COPY workers/ /opt/workers/
-# The worker poller imports the shared logging client (common_logging) to
-# publish curated tracking.* events to NATS (plan CENTRALIZED-LOGGING-PLAN.md
-# §3.6). It does NOT import the rest of the Tracking API.
 COPY common_logging/ /opt/common_logging/
-COPY foundry_api/blob/ /opt/foundry_api/blob/
-COPY foundry_api/config/__init__.py /opt/foundry_api/config/__init__.py
-COPY foundry_api/config/settings.json /opt/foundry_api/config/settings.json
+COPY auth_core/ /opt/auth_core/
+COPY foundry_api/ /opt/foundry_api/
 
-RUN mkdir -p /opt/tracking_jobs
+# Unprivileged runtime user. /scratch holds the video cache and temporary
+# datasets (mount a volume there); HOME is writable for library caches.
+RUN useradd --uid 10001 --create-home app \
+    && mkdir -p /scratch /opt/tracking_jobs \
+    && chown -R app /scratch /opt/tracking_jobs
+ENV UPLOAD_DIR=/scratch \
+    TRACKING_JOBS_DIR=/opt/tracking_jobs \
+    SAM2_VIDEO_CACHE_DIR=/scratch/videos \
+    WORKER_MODE=loop \
+    WORKER_QUEUES=jobs-tracking,jobs-reanchor
 
+LABEL org.opencontainers.image.title="cv-foundry-worker-tracking"
+
+USER app
 WORKDIR /opt
-CMD ["python", "workers/services/tracking_service.py"]
+CMD ["python", "-m", "workers.main"]
