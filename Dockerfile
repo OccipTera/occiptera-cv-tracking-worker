@@ -44,7 +44,8 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     tqdm==4.70.0 \
     decord==0.6.0 \
     azure-storage-blob==12.25.0 \
-    azure-identity==1.25.1
+    azure-identity==1.25.1 \
+    nats-py==2.9.0
 
 WORKDIR /opt
 RUN git clone --depth 1 https://github.com/facebookresearch/sam2.git /opt/sam2
@@ -78,6 +79,10 @@ RUN curl -fL --retry 3 --retry-delay 5 \
     "${TINY_URL}"
 
 COPY workers/ /opt/workers/
+# The worker poller imports the shared logging client (common_logging) to
+# publish curated tracking.* events to NATS (plan CENTRALIZED-LOGGING-PLAN.md
+# §3.6). It does NOT import the rest of the Tracking API.
+COPY common_logging/ /opt/common_logging/
 COPY tracking_api/blob/ /opt/tracking_api/blob/
 COPY tracking_api/config/__init__.py /opt/tracking_api/config/__init__.py
 COPY tracking_api/config/settings.json /opt/tracking_api/config/settings.json
