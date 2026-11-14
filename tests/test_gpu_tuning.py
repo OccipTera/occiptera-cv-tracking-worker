@@ -70,3 +70,20 @@ def test_a_failed_write_is_raised_when_draining():
     pool.submit(boom)
     with pytest.raises(OSError):
         pool.close()
+
+
+def test_chunk_size_follows_the_gpu_and_never_exceeds_the_ram_budget():
+    from gpu_tuning import boundary_prompt_mode, chunk_frames
+
+    frame_1080p = 1920 * 1080 * 3
+    budget = 4 * GIB
+    assert chunk_frames(None, 16 * GIB, frame_1080p, budget) == 240
+    assert chunk_frames(None, 24 * GIB, frame_1080p, budget) == 360 or chunk_frames(None, 24 * GIB, frame_1080p, budget) == budget // frame_1080p
+    assert chunk_frames(None, 80 * GIB, frame_1080p, 64 * GIB) == 1000
+    assert chunk_frames(500, 24 * GIB, frame_1080p, 64 * GIB) == 500        # explicit setting wins
+    # 4K frames are four times as big: the budget cuts the chunk down.
+    assert chunk_frames(None, 24 * GIB, 3840 * 2160 * 3, budget) == budget // (3840 * 2160 * 3) < 360
+    assert chunk_frames(1000, None, 10**9, budget) == 8                      # never below a few frames
+    assert boundary_prompt_mode("") == "mask" and boundary_prompt_mode("BOX") == "box"
+    with pytest.raises(ValueError):
+        boundary_prompt_mode("circle")

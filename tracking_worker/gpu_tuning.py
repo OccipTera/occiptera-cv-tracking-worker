@@ -58,6 +58,39 @@ def offload_state(setting: str, free_vram_bytes: int | None, objects: int, chunk
     return estimate > free_vram_bytes * STATE_BUDGET_SHARE
 
 
+# Frames per chunk by GPU memory class when SAM2_TRACKING_CHUNK_SIZE is not set.
+def default_chunk_frames(total_vram_bytes: int | None) -> int:
+    if not total_vram_bytes:
+        return 240
+    gib = total_vram_bytes / 1024**3
+    if gib <= 17:
+        return 240
+    if gib <= 40:
+        return 360
+    return 1000
+
+
+def chunk_frames(configured: int | None, total_vram_bytes: int | None, frame_bytes: int, ram_budget_bytes: int) -> int:
+    """How many frames to track per chunk.
+
+    ``configured`` (SAM2_TRACKING_CHUNK_SIZE) wins when set, otherwise the GPU
+    memory class decides. Either way the chunk is cut down so its decoded frames
+    (``frame_bytes`` each) stay inside ``ram_budget_bytes``: host memory then
+    depends on the budget, not on the video length or resolution.
+    """
+    wanted = configured if configured else default_chunk_frames(total_vram_bytes)
+    fit = ram_budget_bytes // max(1, frame_bytes)
+    return max(8, min(wanted, fit))
+
+
+def boundary_prompt_mode(setting: str) -> str:
+    """How an object is carried into the next chunk: ``mask`` (its last mask) or ``box``."""
+    setting = (setting or "mask").lower()
+    if setting not in ("mask", "box"):
+        raise ValueError(f"SAM2_BOUNDARY_PROMPT must be mask or box, got {setting!r}")
+    return setting
+
+
 class WriterPool:
     """Runs output writes (mask PNGs, previews, labels) off the GPU loop.
 

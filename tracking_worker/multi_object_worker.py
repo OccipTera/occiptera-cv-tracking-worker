@@ -12,7 +12,7 @@ from PIL import Image
 from sam2.build_sam import build_sam2_video_predictor
 
 from envconfig import env_int, env_str
-from gpu_tuning import WriterPool, offload_state
+from gpu_tuning import WriterPool, boundary_prompt_mode, chunk_frames, offload_state
 from common import (
     MODEL_CONFIGS,
     SAM2_ROOT,
@@ -247,7 +247,20 @@ def main():
     current_boxes = {
         obj["id"]: [float(value) for value in obj["box"]] for obj in objects
     }
-    chunk_size = env_int("SAM2_TRACKING_CHUNK_SIZE", 360, minimum=1)
+    total_vram = torch.cuda.get_device_properties(0).total_memory if device == "cuda" else None
+    chunk_size = chunk_frames(
+        env_int("SAM2_TRACKING_CHUNK_SIZE", 0, minimum=0) or None,
+        total_vram,
+        width * height * 3,
+        env_int("SAM2_CHUNK_RAM_MB", 4096, minimum=64) * 1024 * 1024,
+    )
+    boundary_mode = boundary_prompt_mode(env_str("SAM2_BOUNDARY_PROMPT", "mask"))
+    lost_after = env_int("SAM2_LOST_AFTER_FRAMES", 30, minimum=1)
+    # What each object looked like when last seen, for carrying it into the next chunk.
+    last_masks: dict[int, np.ndarray] = {}
+    empty_run: dict[int, int] = {}
+    lost: set[int] = set()
+    print(f"Chunk size: {chunk_size} frames, boundary prompt: {boundary_mode}")
     # The mask-memory bank is stored per object per frame (~10MB each at
     # 1024x1024). Keeping it on the GPU for every object in a chunk is what
     # makes multi-object runs exhaust VRAM (5 objects x 360 frames ~ 18GB);
@@ -327,6 +340,20 @@ def main():
                 chunk_start,
                 chunk_end,
             )
+            # An object that disappeared for good is not re-prompted from a stale box.
+            chunk_prompts = [
+                p for p in chunk_prompts
+                if not (p[0] in lost and object_start_frames[p[0]] < chunk_start and p[1] == 0)
+            ]
+            if not chunk_prompts:
+                for local_frame_idx in range(chunk_frame_count):
+                    write_empty_frame(
+                        chunk_start + local_frame_idx, chunk_arrays[local_frame_idx], preview_dir,
+                        labels_dir, frame_sizes, frame_annotations, preview_quality,
+                    )
+                processed_frames += chunk_frame_count
+                print(f"Completed {processed_frames}/{total_frames} frames.")
+                continue
             first_prompt_frame = min(frame_idx for _, frame_idx, _ in chunk_prompts)
             for local_frame_idx in range(first_prompt_frame):
                 write_empty_frame(
@@ -351,6 +378,16 @@ def main():
                 )
 
                 for object_id, frame_idx, bbox in chunk_prompts:
+                    resumed = object_start_frames[object_id] < chunk_start and frame_idx == 0
+                    if resumed and boundary_mode == "mask" and object_id in last_masks:
+                        # Carry the object over with its mask: more faithful than a box.
+                        predictor.add_new_mask(
+                            inference_state=inference_state,
+                            frame_idx=frame_idx,
+                            obj_id=object_id,
+                            mask=last_masks[object_id],
+                        )
+                        continue
                     predictor.add_new_points_or_box(
                         inference_state=inference_state,
                         frame_idx=frame_idx,
@@ -392,8 +429,15 @@ def main():
                         bbox = mask_to_bbox(mask)
                         if bbox is None:
                             print(f"Frame {frame_idx}: object {obj_id} empty")
+                            empty_run[obj_id] = empty_run.get(obj_id, 0) + 1
+                            if empty_run[obj_id] > lost_after and obj_id not in lost:
+                                lost.add(obj_id)
+                                print(f"Frame {frame_idx}: object {obj_id} lost")
                             continue
 
+                        empty_run[obj_id] = 0
+                        lost.discard(obj_id)
+                        last_masks[obj_id] = mask.astype(bool)
                         current_boxes[obj_id] = [float(value) for value in bbox]
                         class_id = obj["class_id"]
                         yolo = bbox_to_yolo(bbox, image_width, image_height)

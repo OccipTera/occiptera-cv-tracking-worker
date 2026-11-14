@@ -9,6 +9,7 @@ scratch; progress and cancellation go through the :class:`RunContext`.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,7 +20,7 @@ from pathlib import Path
 from common_logging.worker_log import WorkerEventMapper
 from foundry_api.blob.client import BlobModifiedError
 from workers.handlers.tracking import stop_child_on_cancel
-from foundry_api.review_index import write_review_index
+from foundry_api.review_index import update_review_index, write_review_index
 from workers.events import legacy_sink
 from workers.envconfig import child_env
 from workers.runner import Cancelled, NonRetryable, RunContext
@@ -69,10 +70,19 @@ def _run_reanchor(ctx: RunContext) -> dict:
 
             settings = load_settings()
             ctx.report("staging", 5.0)
-            staged = StagingArea(legacy._blob_client(), settings).stage_prefix(
-                request.get("dataset_container") or settings.blob.dataset_container,
-                keys.dataset_prefix(dataset_job_id),
-                dataset_dir,
+            items = request_items(request)
+            first, last = frame_window(items, get_tunables().reanchor_max_span_frames)
+            container = request.get("dataset_container") or settings.blob.dataset_container
+            blob = legacy._blob_client()
+            # With a review index only the masks and labels of the range are needed (and
+            # the index is updated for them); without one the whole dataset is staged.
+            include = None
+            partial = _read_index_frame_count(blob, container, dataset_job_id) is not None
+            if partial:
+                end = _read_index_frame_count(blob, container, dataset_job_id) - 1
+                include = _range_filter(first, end if last is None else min(last, end))
+            staged = StagingArea(blob, settings).stage_prefix(
+                container, keys.dataset_prefix(dataset_job_id), dataset_dir, include=include,
             )
             if staged == 0:
                 raise NonRetryable("No annotated dataset was found for this job.")
@@ -80,8 +90,6 @@ def _run_reanchor(ctx: RunContext) -> dict:
             frames_dir = scratch_dir / "frames"
             frames_dir.mkdir()
             ctx.report("extracting", 10.0)
-            items = request_items(request)
-            first, last = frame_window(items, get_tunables().reanchor_max_span_frames)
             written = _extract_frames(cv2, video_path, frames_dir, ctx, first, last)
             if written == 0:
                 raise NonRetryable("The tracking video has no readable frames in the requested range.")
@@ -107,13 +115,46 @@ def _run_reanchor(ctx: RunContext) -> dict:
 
         ctx.report("publishing", 95.0)
         ctx.check_cancel()
-        write_review_index(dataset_dir)  # the masks changed: refresh what Review reads
-        legacy._publish_dataset(request, dataset_job_id, log_file)
+        # The masks changed: refresh what Review reads.
+        if partial:
+            update_review_index(dataset_dir, first, first + written - 1)
+        else:
+            write_review_index(dataset_dir)
+        legacy._publish_dataset(request, dataset_job_id, log_file, delete_missing=not partial)
         legacy._write_job_log(
             log_file, operation_id, "Re-anchor worker finished",
             event="worker_finished", nats_event="reanchor.completed", tenant_id=tenant_id,
         )
         return {"frames": frame_count}
+
+
+def _read_index_frame_count(blob, container: str, job_id: str) -> int | None:
+    """The frame count in the job's review index, or None when it has none."""
+    from foundry_api.blob import keys
+    from foundry_api.review_index import INDEX_KEY, VERSION
+
+    try:
+        index = json.loads(blob.download_bytes(container, keys.dataset_key(job_id, INDEX_KEY)))
+    except (FileNotFoundError, ValueError):
+        return None
+    if not isinstance(index, dict) or index.get("version") != VERSION:
+        return None
+    return int(index.get("frameCount") or 0) or None
+
+
+_FRAME_FILE = re.compile(r"^(?:masks|labels)/(\d{6})[_.]")
+
+
+def _range_filter(first: int, last: int):
+    """Which dataset files a re-anchor of frames ``first..last`` needs."""
+
+    def include(relative: str) -> bool:
+        if relative == "objects.json" or relative.startswith("review/"):
+            return True
+        match = _FRAME_FILE.match(relative)
+        return match is not None and first <= int(match.group(1)) <= last
+
+    return include
 
 
 def request_items(request: dict) -> list[dict]:
