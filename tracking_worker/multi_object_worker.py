@@ -11,6 +11,7 @@ from PIL import Image
 
 from sam2.build_sam import build_sam2_video_predictor
 
+from envconfig import env_int
 from common import (
     MODEL_CONFIGS,
     SAM2_ROOT,
@@ -235,7 +236,7 @@ def main():
     current_boxes = {
         obj["id"]: [float(value) for value in obj["box"]] for obj in objects
     }
-    chunk_size = max(1, int(os.environ.get("SAM2_TRACKING_CHUNK_SIZE", "360")))
+    chunk_size = env_int("SAM2_TRACKING_CHUNK_SIZE", 360, minimum=1)
     # The mask-memory bank is stored per object per frame (~10MB each at
     # 1024x1024). Keeping it on the GPU for every object in a chunk is what
     # makes multi-object runs exhaust VRAM (5 objects x 360 frames ~ 18GB);
