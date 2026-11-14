@@ -7,23 +7,16 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from foundry_api.catalog import load_catalog
+
 SAM2_ROOT = "/opt/sam2"
 
-# Map model IDs to checkpoint files and config paths
+# Map model IDs to checkpoint files and config paths (the list lives in foundry_api/catalog.yaml).
 MODEL_CONFIGS = {
-    "base_plus": {
-        "checkpoint": f"{SAM2_ROOT}/checkpoints/sam2.1_hiera_base_plus.pt",
-        "config": "configs/sam2.1/sam2.1_hiera_b+.yaml"
-    },
-    "large": {
-        "checkpoint": f"{SAM2_ROOT}/checkpoints/sam2.1_hiera_large.pt",
-        "config": "configs/sam2.1/sam2.1_hiera_l.yaml"
-    },
-    "tiny": {
-        "checkpoint": f"{SAM2_ROOT}/checkpoints/sam2.1_hiera_tiny.pt",
-        "config": "configs/sam2.1/sam2.1_hiera_t.yaml"
-    }
+    model.id: {"checkpoint": f"{SAM2_ROOT}/checkpoints/{model.checkpoint}", "config": model.config}
+    for model in load_catalog().tracking_models
 }
+DEFAULT_MODEL_ID = load_catalog().default_tracking_model.id
 
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png")
 
@@ -34,7 +27,7 @@ def resolve_model_config(model_id):
     Falls back to ``base_plus`` for missing or unknown ids so a legacy or
     malformed job file still runs instead of crashing.
     """
-    return MODEL_CONFIGS.get(model_id or "base_plus", MODEL_CONFIGS["base_plus"])
+    return MODEL_CONFIGS.get(model_id or DEFAULT_MODEL_ID, MODEL_CONFIGS[DEFAULT_MODEL_ID])
 
 
 def sam2_autocast(device):
