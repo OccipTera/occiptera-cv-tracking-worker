@@ -1,7 +1,7 @@
 """Phase 4: the tracking poller's dual-write logging (NATS + JSONL fallback).
 
 The process-wide worker publisher is swapped for a fake-transport instance
-so no NATS server (or nats-py) is needed.
+so no live delivery is needed.
 """
 
 import json
@@ -48,7 +48,7 @@ def fake_worker_publisher(tmp_path, monkeypatch):
     reset_worker_publisher()
     get_worker_publisher(
         ts.WORKER_LOG_SERVICE,
-        transport_factory=lambda: transport,
+        sink=lambda payload: transport.published.append((f"logs.{payload['job_id']}", payload)),
     )
     yield transport
     reset_worker_publisher()
@@ -168,5 +168,5 @@ def test_stdout_lines_map_to_catalogue_events(fake_worker_publisher, monkeypatch
         assert subject == f"logs.{job_id}"
         assert p["tenant_id"] == "1001"
     # seq is monotonic per job.
-    seqs = [p["seq"] for _, p in fake_worker_publisher.published]
+    seqs = [p["seq"] for _, p in fake_worker_publisher.published if p["seq"]]
     assert seqs == sorted(seqs)

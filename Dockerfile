@@ -44,8 +44,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     tqdm==4.70.0 \
     decord==0.6.0 \
     azure-storage-blob==12.25.0 \
-    azure-identity==1.25.1 \
-    nats-py==2.9.0
+    azure-identity==1.25.1
 
 WORKDIR /opt
 RUN git clone --depth 1 https://github.com/facebookresearch/sam2.git /opt/sam2
