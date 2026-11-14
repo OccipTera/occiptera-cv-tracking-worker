@@ -15,6 +15,7 @@ from common import (
     mask_to_bbox,
     bbox_to_yolo,
     resolve_model_config,
+    resolve_reanchor_output_dir,
     sam2_autocast,
 )
 
@@ -273,7 +274,7 @@ def main():
     print("New anchor added.")
 
     # Output directories
-    output_dir = Path(sys.argv[12]) if len(sys.argv) == 13 else Path(frames_dir) / "dataset"
+    output_dir = resolve_reanchor_output_dir(sys.argv, frames_dir)
     mask_dir = output_dir / "masks"
     labels_dir = output_dir / "labels"
     exclusions_path = output_dir / "review" / "exclusions.json"

@@ -214,3 +214,23 @@ def object_prompts_for_chunk(
                 prompts.append((object_id, frame - chunk_start, anchor["box"]))
 
     return sorted(prompts, key=lambda prompt: (prompt[1], prompt[0]))
+
+
+# Index of the optional ``output_dir`` argument in the re-anchor worker's argv
+# (``argv[13]`` is the optional model id that follows it).
+REANCHOR_OUTPUT_DIR_ARG = 12
+
+
+def resolve_reanchor_output_dir(argv: list[str], frames_dir: str) -> Path:
+    """Where the re-anchor worker reads and writes the dataset.
+
+    The service passes the staged dataset dir as ``argv[12]`` (optionally
+    followed by a model id at ``argv[13]``). The dir is used whenever it is
+    present — i.e. for BOTH 13- and 14-element argv — otherwise a scratch
+    ``dataset`` dir under the frames dir. A strict ``== 13`` check silently
+    discarded the real dataset dir whenever a model id was also passed, so
+    re-anchors changed nothing.
+    """
+    if len(argv) > REANCHOR_OUTPUT_DIR_ARG:
+        return Path(argv[REANCHOR_OUTPUT_DIR_ARG])
+    return Path(frames_dir) / "dataset"
