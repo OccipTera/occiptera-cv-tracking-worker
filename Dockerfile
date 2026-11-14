@@ -91,10 +91,9 @@ COPY foundry_api/ /opt/foundry_api/
 # Unprivileged runtime user. /scratch holds the video cache and temporary
 # datasets (mount a volume there); HOME is writable for library caches.
 RUN useradd --uid 10001 --create-home app \
-    && mkdir -p /scratch /opt/tracking_jobs \
-    && chown -R app /scratch /opt/tracking_jobs
+    && mkdir -p /scratch \
+    && chown -R app /scratch
 ENV UPLOAD_DIR=/scratch \
-    TRACKING_JOBS_DIR=/opt/tracking_jobs \
     SAM2_VIDEO_CACHE_DIR=/scratch/videos \
     WORKER_MODE=loop \
     WORKER_QUEUES=jobs-tracking,jobs-reanchor
