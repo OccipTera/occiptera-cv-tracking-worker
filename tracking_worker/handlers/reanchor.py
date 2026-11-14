@@ -20,7 +20,9 @@ from common_logging.worker_log import WorkerEventMapper
 from foundry_api.blob.client import BlobModifiedError
 from workers.handlers.tracking import stop_child_on_cancel
 from workers.events import legacy_sink
+from workers.envconfig import child_env
 from workers.runner import Cancelled, NonRetryable, RunContext
+from foundry_api.config.tunables import get_tunables
 from workers.services import tracking_service as legacy
 
 
@@ -77,9 +79,13 @@ def _run_reanchor(ctx: RunContext) -> dict:
             frames_dir = scratch_dir / "frames"
             frames_dir.mkdir()
             ctx.report("extracting", 10.0)
-            frame_count = _extract_frames(cv2, video_path, frames_dir, ctx)
-            if frame_count == 0:
-                raise NonRetryable("The tracking video contains no readable frames.")
+            items = request_items(request)
+            first, last = frame_window(items, get_tunables().reanchor_max_span_frames)
+            written = _extract_frames(cv2, video_path, frames_dir, ctx, first, last)
+            if written == 0:
+                raise NonRetryable("The tracking video has no readable frames in the requested range.")
+            # Frames first .. first+written-1 are on disk (named from 000000).
+            frame_count = first + written
         finally:
             legacy._remove_cached_video(request, dataset_job_id)
 
@@ -91,12 +97,11 @@ def _run_reanchor(ctx: RunContext) -> dict:
         # One operation can re-anchor several objects. They run one after another on the
         # same dataset copy: each rewrites its own object's masks and rebuilds the labels
         # from every current mask, so the objects done earlier stay in place.
-        items = request_items(request)
         for index, item in enumerate(items):
             start = 30.0 + 65.0 * index / len(items)
             _reanchor_one(
                 ctx, request, item, index, len(items), frames_dir, objects_path, classes_path,
-                dataset_dir, frame_count, log_file, operation_id, tenant_id, start,
+                dataset_dir, frame_count, log_file, operation_id, tenant_id, start, first,
             )
 
         ctx.report("publishing", 95.0)
@@ -121,7 +126,7 @@ def request_items(request: dict) -> list[dict]:
 
 
 def _reanchor_one(ctx, request, item, index, total, frames_dir, objects_path, classes_path, dataset_dir,
-                  frame_count, log_file, operation_id, tenant_id, progress_from) -> None:
+                  frame_count, log_file, operation_id, tenant_id, progress_from, frame_offset=0) -> None:
     """Re-anchor one object with the child worker, streaming its output as events."""
     bbox = item["bbox"]
     ctx.report("reanchoring", progress_from)
@@ -135,6 +140,8 @@ def _reanchor_one(ctx, request, item, index, total, frames_dir, objects_path, cl
             str(dataset_dir), str(request.get("modelId") or "base_plus"),
         ],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+        # The frames on disk start at this video frame (the worker maps indexes back).
+        env=child_env(REANCHOR_FRAME_OFFSET=str(frame_offset)),
     )
     finished = threading.Event()
     threading.Thread(
@@ -175,18 +182,37 @@ def _reanchor_one(ctx, request, item, index, total, frames_dir, objects_path, cl
         raise NonRetryable("Re-annotation failed. Check the box and try again.")
 
 
-def _extract_frames(cv2, video_path: str, frames_dir: Path, ctx: RunContext) -> int:
+def frame_window(items: list[dict], max_span: int) -> tuple[int, int | None]:
+    """The video frames an operation needs: from the earliest start to the end.
+
+    ``max_span`` (0 = unlimited) limits how far past an item's start frame it is
+    re-tracked. Returns ``(first, last)``; ``last`` is None for "to the end".
+    """
+    first = min(int(item["start_frame"]) for item in items)
+    if max_span <= 0:
+        return first, None
+    return first, max(int(item["start_frame"]) for item in items) + max_span
+
+
+def _extract_frames(cv2, video_path: str, frames_dir: Path, ctx: RunContext,
+                    first: int = 0, last: int | None = None) -> int:
+    """Write frames ``first..last`` (inclusive; to the end when ``last`` is None) as
+    JPEGs named from 000000, skipping the frames before ``first`` without decoding
+    them to images. Returns how many were written."""
     capture = cv2.VideoCapture(video_path)
     try:
         if not capture.isOpened():
             raise NonRetryable("The tracking video could not be opened.")
+        for _ in range(first):
+            if not capture.grab():
+                return 0
         count = 0
-        while True:
+        while last is None or first + count <= last:
             ok, frame = capture.read()
             if not ok:
                 break
             if not cv2.imwrite(str(frames_dir / f"{count:06d}.jpg"), frame):
-                raise RuntimeError(f"Could not extract source frame {count}.")
+                raise RuntimeError(f"Could not extract source frame {first + count}.")
             count += 1
             if count % 100 == 0:
                 ctx.check_cancel()
