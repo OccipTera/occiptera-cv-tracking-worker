@@ -19,6 +19,7 @@ from pathlib import Path
 from common_logging.worker_log import WorkerEventMapper
 from foundry_api.blob.client import BlobModifiedError
 from workers.handlers.tracking import stop_child_on_cancel
+from foundry_api.review_index import write_review_index
 from workers.events import legacy_sink
 from workers.envconfig import child_env
 from workers.runner import Cancelled, NonRetryable, RunContext
@@ -106,6 +107,7 @@ def _run_reanchor(ctx: RunContext) -> dict:
 
         ctx.report("publishing", 95.0)
         ctx.check_cancel()
+        write_review_index(dataset_dir)  # the masks changed: refresh what Review reads
         legacy._publish_dataset(request, dataset_job_id, log_file)
         legacy._write_job_log(
             log_file, operation_id, "Re-anchor worker finished",

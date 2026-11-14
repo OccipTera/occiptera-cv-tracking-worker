@@ -20,6 +20,7 @@ from pathlib import Path
 
 from common_logging.worker_log import WorkerEventMapper
 from foundry_api.blob.client import BlobModifiedError
+from foundry_api.review_index import write_review_index
 from workers.events import legacy_sink
 from workers.runner import Cancelled, NonRetryable, RunContext
 from workers.services import tracking_service as legacy
@@ -156,6 +157,8 @@ def _run_tracking(ctx: RunContext) -> dict:
             ctx.report("publishing", 99.0)
             ctx.check_cancel()
             # Blob errors propagate as ordinary exceptions -> retryable.
+            # The review index lets the API serve Review without downloading the dataset.
+            write_review_index(request["output_dir"])
             legacy._publish_dataset(request, job_id, log_file)
             legacy._write_job_log(
                 log_file, job_id, f"Worker process exited with code {process.returncode}",
