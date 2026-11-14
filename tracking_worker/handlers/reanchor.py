@@ -18,11 +18,20 @@ from pathlib import Path
 
 from common_logging.worker_log import WorkerEventMapper
 from workers.handlers.tracking import stop_child_on_cancel
+from workers.events import legacy_sink
 from workers.runner import Cancelled, NonRetryable, RunContext
 from workers.services import tracking_service as legacy
 
 
 def run_reanchor(ctx: RunContext) -> dict:
+    legacy.EVENT_SINK = legacy_sink(ctx.emit, "reanchor")
+    try:
+        return _run_reanchor(ctx)
+    finally:
+        legacy.EVENT_SINK = None
+
+
+def _run_reanchor(ctx: RunContext) -> dict:
     import cv2
 
     request = dict(ctx.request)
