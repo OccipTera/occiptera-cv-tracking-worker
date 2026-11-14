@@ -88,56 +88,16 @@ def _run_reanchor(ctx: RunContext) -> dict:
         objects_path.write_text(json.dumps(request["objects"]), encoding="utf-8")
         classes_path.write_text(json.dumps(request["classes"]), encoding="utf-8")
 
-        bbox = request["bbox"]
-        ctx.report("reanchoring", 30.0)
-        process = subprocess.Popen(
-            [
-                sys.executable, str(legacy.WORKER_DIR / "reanchor_worker.py"),
-                str(frames_dir), str(objects_path), str(classes_path),
-                str(request["object_id"]), str(request["class_id"]), str(request["start_frame"]),
-                str(frame_count - 1),
-                str(int(bbox["x1"])), str(int(bbox["y1"])), str(int(bbox["x2"])), str(int(bbox["y2"])),
-                str(dataset_dir), str(request.get("modelId") or "base_plus"),
-            ],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
-        )
-        finished = threading.Event()
-        threading.Thread(
-            target=stop_child_on_cancel,
-            args=(ctx, process, finished, log_file, operation_id, tenant_id),
-            daemon=True,
-        ).start()
-
-        tail: deque[str] = deque(maxlen=legacy.MAX_CAPTURED_OUTPUT_LINES)
-        mapper = WorkerEventMapper()
-        seq = 0
-        try:
-            assert process.stdout is not None
-            for line in process.stdout:
-                text = line.rstrip("\r\n")
-                if not text:
-                    continue
-                tail.append(text)
-                legacy._append_job_log(log_file, operation_id, text)
-                for mapped in mapper.process(text):
-                    seq += 1
-                    legacy._publish(operation_id, mapped.level.value, mapped.event, mapped.message,
-                                    tenant_id=tenant_id, seq=seq, **mapped.metadata)
-            process.wait()
-        finally:
-            finished.set()
-            if process.poll() is None:
-                process.kill()
-
-        if ctx.cancelled:
-            raise Cancelled()
-        if process.returncode != 0:
-            legacy._write_job_log(
-                log_file, operation_id, f"Re-anchor worker exited with code {process.returncode}",
-                level="error", event="worker_finished", nats_event="reanchor.failed",
-                tenant_id=tenant_id, exit_code=process.returncode, error_category="worker_crash",
+        # One operation can re-anchor several objects. They run one after another on the
+        # same dataset copy: each rewrites its own object's masks and rebuilds the labels
+        # from every current mask, so the objects done earlier stay in place.
+        items = request_items(request)
+        for index, item in enumerate(items):
+            start = 30.0 + 65.0 * index / len(items)
+            _reanchor_one(
+                ctx, request, item, index, len(items), frames_dir, objects_path, classes_path,
+                dataset_dir, frame_count, log_file, operation_id, tenant_id, start,
             )
-            raise NonRetryable("Re-annotation failed. Check the box and try again.")
 
         ctx.report("publishing", 95.0)
         ctx.check_cancel()
@@ -147,6 +107,72 @@ def _run_reanchor(ctx: RunContext) -> dict:
             event="worker_finished", nats_event="reanchor.completed", tenant_id=tenant_id,
         )
         return {"frames": frame_count}
+
+
+def request_items(request: dict) -> list[dict]:
+    """The objects to re-anchor in this operation (older requests carry just one)."""
+    items = request.get("items")
+    if items:
+        return list(items)
+    return [{
+        "object_id": request["object_id"], "class_id": request["class_id"],
+        "start_frame": request["start_frame"], "bbox": request["bbox"],
+    }]
+
+
+def _reanchor_one(ctx, request, item, index, total, frames_dir, objects_path, classes_path, dataset_dir,
+                  frame_count, log_file, operation_id, tenant_id, progress_from) -> None:
+    """Re-anchor one object with the child worker, streaming its output as events."""
+    bbox = item["bbox"]
+    ctx.report("reanchoring", progress_from)
+    process = subprocess.Popen(
+        [
+            sys.executable, str(legacy.WORKER_DIR / "reanchor_worker.py"),
+            str(frames_dir), str(objects_path), str(classes_path),
+            str(item["object_id"]), str(item["class_id"]), str(item["start_frame"]),
+            str(frame_count - 1),
+            str(int(bbox["x1"])), str(int(bbox["y1"])), str(int(bbox["x2"])), str(int(bbox["y2"])),
+            str(dataset_dir), str(request.get("modelId") or "base_plus"),
+        ],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+    )
+    finished = threading.Event()
+    threading.Thread(
+        target=stop_child_on_cancel,
+        args=(ctx, process, finished, log_file, operation_id, tenant_id),
+        daemon=True,
+    ).start()
+
+    tail: deque[str] = deque(maxlen=legacy.MAX_CAPTURED_OUTPUT_LINES)
+    mapper = WorkerEventMapper()
+    seq = 0
+    try:
+        assert process.stdout is not None
+        for line in process.stdout:
+            text = line.rstrip("\r\n")
+            if not text:
+                continue
+            tail.append(text)
+            legacy._append_job_log(log_file, operation_id, text)
+            for mapped in mapper.process(text):
+                seq += 1
+                legacy._publish(operation_id, mapped.level.value, mapped.event, mapped.message,
+                                tenant_id=tenant_id, seq=seq, **mapped.metadata)
+        process.wait()
+    finally:
+        finished.set()
+        if process.poll() is None:
+            process.kill()
+
+    if ctx.cancelled:
+        raise Cancelled()
+    if process.returncode != 0:
+        legacy._write_job_log(
+            log_file, operation_id, f"Re-anchor worker exited with code {process.returncode}",
+            level="error", event="worker_finished", nats_event="reanchor.failed",
+            tenant_id=tenant_id, exit_code=process.returncode, error_category="worker_crash",
+        )
+        raise NonRetryable("Re-annotation failed. Check the box and try again.")
 
 
 def _extract_frames(cv2, video_path: str, frames_dir: Path, ctx: RunContext) -> int:
