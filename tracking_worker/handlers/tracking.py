@@ -19,6 +19,7 @@ from collections import deque
 from pathlib import Path
 
 from common_logging.worker_log import WorkerEventMapper
+from foundry_api.blob.client import BlobModifiedError
 from workers.events import legacy_sink
 from workers.runner import Cancelled, NonRetryable, RunContext
 from workers.services import tracking_service as legacy
@@ -68,6 +69,8 @@ def _run_tracking(ctx: RunContext) -> dict:
             raise NonRetryable("The source video reference is invalid.") from exc
         except FileNotFoundError as exc:
             raise NonRetryable("The source video could not be found.") from exc
+        except BlobModifiedError as exc:
+            raise NonRetryable("video.modified") from exc
 
         try:
             objects_path = scratch_dir / "objects.json"

@@ -17,6 +17,7 @@ from collections import deque
 from pathlib import Path
 
 from common_logging.worker_log import WorkerEventMapper
+from foundry_api.blob.client import BlobModifiedError
 from workers.handlers.tracking import stop_child_on_cancel
 from workers.events import legacy_sink
 from workers.runner import Cancelled, NonRetryable, RunContext
@@ -56,6 +57,8 @@ def _run_reanchor(ctx: RunContext) -> dict:
             video_path = legacy._resolve_video_local(request, dataset_job_id, log_file, tenant_id=tenant_id)
         except (ValueError, FileNotFoundError) as exc:
             raise NonRetryable("The source video could not be found.") from exc
+        except BlobModifiedError as exc:
+            raise NonRetryable("video.modified") from exc
 
         try:
             from foundry_api.blob import StagingArea, keys
