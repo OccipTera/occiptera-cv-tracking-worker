@@ -1,0 +1,157 @@
+"""Re-anchor handler for the queue runner (plan 03).
+
+Same work as the legacy poller's ``_run_reanchor_job``: stage the job's dataset
+from blob, extract the source frames, run ``reanchor_worker.py`` as a child
+process, and publish the corrected dataset back. Everything lives in private
+scratch; progress and cancellation go through the :class:`RunContext`.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import threading
+from collections import deque
+from pathlib import Path
+
+from common_logging.worker_log import WorkerEventMapper
+from workers.handlers.tracking import stop_child_on_cancel
+from workers.runner import Cancelled, NonRetryable, RunContext
+from workers.services import tracking_service as legacy
+
+
+def run_reanchor(ctx: RunContext) -> dict:
+    import cv2
+
+    request = dict(ctx.request)
+    operation_id = ctx.attempt_id
+    dataset_job_id = str(request["dataset_job_id"])
+    tenant_id = request.get("tenant_id")
+
+    with tempfile.TemporaryDirectory(prefix=f"sam2-reanchor-{operation_id}-") as scratch:
+        scratch_dir = Path(scratch)
+        log_file = scratch_dir / "worker.log.jsonl"
+        dataset_dir = scratch_dir / "dataset"
+        dataset_dir.mkdir()
+        request["output_dir"] = str(dataset_dir)
+
+        legacy._write_job_log(
+            log_file, operation_id, "Re-anchor worker starting",
+            event="worker_started", nats_event="reanchor.started", tenant_id=tenant_id,
+        )
+        ctx.report("downloading", 0.0)
+        ctx.check_cancel()
+        try:
+            video_path = legacy._resolve_video_local(request, dataset_job_id, log_file, tenant_id=tenant_id)
+        except (ValueError, FileNotFoundError) as exc:
+            raise NonRetryable("The source video could not be found.") from exc
+
+        try:
+            from foundry_api.blob import StagingArea, keys
+            from foundry_api.config import load_settings
+
+            settings = load_settings()
+            ctx.report("staging", 5.0)
+            staged = StagingArea(legacy._blob_client(), settings).stage_prefix(
+                request.get("dataset_container") or settings.blob.dataset_container,
+                keys.dataset_prefix(dataset_job_id),
+                dataset_dir,
+            )
+            if staged == 0:
+                raise NonRetryable("No annotated dataset was found for this job.")
+
+            frames_dir = scratch_dir / "frames"
+            frames_dir.mkdir()
+            ctx.report("extracting", 10.0)
+            frame_count = _extract_frames(cv2, video_path, frames_dir, ctx)
+            if frame_count == 0:
+                raise NonRetryable("The tracking video contains no readable frames.")
+        finally:
+            legacy._remove_cached_video(request, dataset_job_id)
+
+        objects_path = scratch_dir / "objects.json"
+        classes_path = scratch_dir / "classes.json"
+        objects_path.write_text(json.dumps(request["objects"]), encoding="utf-8")
+        classes_path.write_text(json.dumps(request["classes"]), encoding="utf-8")
+
+        bbox = request["bbox"]
+        ctx.report("reanchoring", 30.0)
+        process = subprocess.Popen(
+            [
+                sys.executable, str(legacy.WORKER_DIR / "reanchor_worker.py"),
+                str(frames_dir), str(objects_path), str(classes_path),
+                str(request["object_id"]), str(request["class_id"]), str(request["start_frame"]),
+                str(frame_count - 1),
+                str(int(bbox["x1"])), str(int(bbox["y1"])), str(int(bbox["x2"])), str(int(bbox["y2"])),
+                str(dataset_dir), str(request.get("modelId") or "base_plus"),
+            ],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+        )
+        finished = threading.Event()
+        threading.Thread(
+            target=stop_child_on_cancel,
+            args=(ctx, process, finished, log_file, operation_id, tenant_id),
+            daemon=True,
+        ).start()
+
+        tail: deque[str] = deque(maxlen=legacy.MAX_CAPTURED_OUTPUT_LINES)
+        mapper = WorkerEventMapper()
+        seq = 0
+        try:
+            assert process.stdout is not None
+            for line in process.stdout:
+                text = line.rstrip("\r\n")
+                if not text:
+                    continue
+                tail.append(text)
+                legacy._append_job_log(log_file, operation_id, text)
+                for mapped in mapper.process(text):
+                    seq += 1
+                    legacy._publish(operation_id, mapped.level.value, mapped.event, mapped.message,
+                                    tenant_id=tenant_id, seq=seq, **mapped.metadata)
+            process.wait()
+        finally:
+            finished.set()
+            if process.poll() is None:
+                process.kill()
+
+        if ctx.cancelled:
+            raise Cancelled()
+        if process.returncode != 0:
+            legacy._write_job_log(
+                log_file, operation_id, f"Re-anchor worker exited with code {process.returncode}",
+                level="error", event="worker_finished", nats_event="reanchor.failed",
+                tenant_id=tenant_id, exit_code=process.returncode, error_category="worker_crash",
+            )
+            raise NonRetryable("Re-annotation failed. Check the box and try again.")
+
+        ctx.report("publishing", 95.0)
+        ctx.check_cancel()
+        legacy._publish_dataset(request, dataset_job_id, log_file)
+        legacy._write_job_log(
+            log_file, operation_id, "Re-anchor worker finished",
+            event="worker_finished", nats_event="reanchor.completed", tenant_id=tenant_id,
+        )
+        return {"frames": frame_count}
+
+
+def _extract_frames(cv2, video_path: str, frames_dir: Path, ctx: RunContext) -> int:
+    capture = cv2.VideoCapture(video_path)
+    try:
+        if not capture.isOpened():
+            raise NonRetryable("The tracking video could not be opened.")
+        count = 0
+        while True:
+            ok, frame = capture.read()
+            if not ok:
+                break
+            if not cv2.imwrite(str(frames_dir / f"{count:06d}.jpg"), frame):
+                raise RuntimeError(f"Could not extract source frame {count}.")
+            count += 1
+            if count % 100 == 0:
+                ctx.check_cancel()
+        return count
+    finally:
+        capture.release()

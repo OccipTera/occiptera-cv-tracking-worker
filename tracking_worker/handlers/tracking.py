@@ -1,0 +1,171 @@
+"""Tracking handler for the queue runner (plan 03).
+
+Same work as the legacy file poller's ``run_job`` - download the video, run
+``multi_object_worker.py`` as a child process, publish the dataset - but driven
+by a :class:`~workers.runner.RunContext`: progress goes to the heartbeat, a
+cancel terminates the child, and all scratch lives in a private temp directory
+(no shared volume, no API-side paths).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+from collections import deque
+from pathlib import Path
+
+from common_logging.worker_log import WorkerEventMapper
+from workers.runner import Cancelled, NonRetryable, RunContext
+from workers.services import tracking_service as legacy
+
+CANCEL_KILL_GRACE_SECONDS = 15
+
+# One of these per processed frame, e.g. ``Frame 41: 3 objects``. The model's
+# progress bars restart for every 360-frame chunk (and a finished bar reads
+# 100%), so progress is derived from the frame counter, which only moves forward.
+_FRAME_LINE = re.compile(r"Frame (\d+):")
+# The real frame count, printed once up front. The shared log mapper overwrites
+# its own total with each chunk-sized progress bar, so it cannot be used here.
+_VIDEO_LINE = re.compile(r"Video: (\d+) frames")
+
+
+def run_tracking(ctx: RunContext) -> dict:
+    request = dict(ctx.request)
+    job_id = str(request["job_id"])
+    tenant_id = request.get("tenant_id")
+
+    with tempfile.TemporaryDirectory(prefix=f"sam2-{job_id}-") as scratch:
+        scratch_dir = Path(scratch)
+        log_file = scratch_dir / "worker.log.jsonl"
+        # The request output_dir is an API-side path; the worker writes its
+        # dataset into private scratch and publishes it to blob.
+        output_dir = scratch_dir / "dataset"
+        output_dir.mkdir()
+        request["output_dir"] = str(output_dir)
+
+        legacy._write_job_log(
+            log_file, job_id, "Worker process starting",
+            event="worker_started", nats_event="tracking.started", tenant_id=tenant_id,
+        )
+        ctx.report("downloading", 0.0)
+        ctx.check_cancel()
+        try:
+            video_path = legacy._resolve_video_local(request, job_id, log_file, tenant_id=tenant_id)
+        except ValueError as exc:
+            raise NonRetryable("The source video reference is invalid.") from exc
+        except FileNotFoundError as exc:
+            raise NonRetryable("The source video could not be found.") from exc
+
+        try:
+            objects_path = scratch_dir / "objects.json"
+            classes_path = scratch_dir / "classes.json"
+            objects_path.write_text(json.dumps(request["objects"]), encoding="utf-8")
+            classes_path.write_text(json.dumps(request["classes"]), encoding="utf-8")
+
+            ctx.report("tracking", 0.0)
+            process = subprocess.Popen(
+                [
+                    sys.executable, str(legacy.WORKER_DIR / "multi_object_worker.py"),
+                    video_path, str(objects_path), str(classes_path),
+                    request["output_dir"], request["modelId"],
+                ],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+            )
+            finished = threading.Event()
+            threading.Thread(
+                target=stop_child_on_cancel,
+                args=(ctx, process, finished, log_file, job_id, tenant_id),
+                daemon=True,
+            ).start()
+
+            output_tail: deque[str] = deque(maxlen=legacy.MAX_CAPTURED_OUTPUT_LINES)
+            mapper = WorkerEventMapper()
+            seq = 0
+            high_water = 0
+            video_total = 0
+            try:
+                assert process.stdout is not None
+                for line in process.stdout:
+                    text = line.rstrip("\r\n")
+                    if not text:
+                        continue
+                    output_tail.append(text)
+                    legacy._append_job_log(log_file, job_id, text)
+                    emitted = False
+                    for mapped in mapper.process(text):
+                        seq += 1
+                        emitted = True
+                        legacy._publish(job_id, mapped.level.value, mapped.event, mapped.message,
+                                        tenant_id=tenant_id, seq=seq, **mapped.metadata)
+                    if not emitted:
+                        if mapper.progress_tick_due():
+                            seq += 1
+                            mapper.mark_progress_emitted(mapper.percent)
+                            legacy._publish(
+                                job_id, "info", "tracking.progress",
+                                f"Progress: {mapper.current_frame}/{mapper.total_frames or '?'} frames ({round(mapper.percent)}%).",
+                                tenant_id=tenant_id, seq=seq, **mapper.progress_metadata(),
+                            )
+                    else:
+                        mapper.mark_progress_emitted(mapper.percent)
+                    video_match = _VIDEO_LINE.search(text)
+                    if video_match:
+                        video_total = int(video_match.group(1))
+                    frame_match = _FRAME_LINE.search(text)
+                    if frame_match and video_total:
+                        high_water = max(high_water, int(frame_match.group(1)) + 1)
+                        # Leave headroom for publishing; completion sets 100.
+                        ctx.report(
+                            "tracking", min(98.0, 100.0 * high_water / video_total),
+                            high_water, video_total,
+                        )
+                process.wait()
+            finally:
+                finished.set()
+                if process.poll() is None:
+                    process.kill()
+
+            if ctx.cancelled:
+                raise Cancelled()
+            if process.returncode != 0:
+                legacy._write_job_log(
+                    log_file, job_id, f"Worker process exited with code {process.returncode}",
+                    level="error", event="worker_finished", nats_event="tracking.failed",
+                    tenant_id=tenant_id, exit_code=process.returncode, error_category="worker_crash",
+                )
+                # A crash of the model process (out of memory, bad input) will
+                # not heal on retry; fail it once with a clear message.
+                raise NonRetryable("Tracking failed. Check the video and objects, or try a smaller model.")
+
+            ctx.report("publishing", 99.0)
+            ctx.check_cancel()
+            # Blob errors propagate as ordinary exceptions -> retryable.
+            legacy._publish_dataset(request, job_id, log_file)
+            legacy._write_job_log(
+                log_file, job_id, f"Worker process exited with code {process.returncode}",
+                event="worker_finished", nats_event="worker.output", tenant_id=tenant_id,
+            )
+            return {"frames": high_water, "totalFrames": video_total}
+        finally:
+            legacy._remove_cached_video(request, job_id)
+
+
+def stop_child_on_cancel(ctx, process, finished, log_file, job_id, tenant_id) -> None:
+    """Terminate the model process when the run is cancelled (or the lease is lost)."""
+    while not finished.is_set():
+        if ctx.cancel_event.wait(0.5):
+            if process.poll() is None:
+                legacy._write_job_log(
+                    log_file, job_id, "Tracking job stopped by user.", level="warning",
+                    event="job_stopped", nats_event="job.stopped", tenant_id=tenant_id,
+                )
+                process.terminate()
+                try:
+                    process.wait(CANCEL_KILL_GRACE_SECONDS)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+            return
