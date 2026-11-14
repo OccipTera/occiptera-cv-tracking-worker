@@ -30,6 +30,23 @@ def resolve_model_config(model_id):
     return MODEL_CONFIGS.get(model_id or DEFAULT_MODEL_ID, MODEL_CONFIGS[DEFAULT_MODEL_ID])
 
 
+def configure_cuda_math():
+    """Enable TF32 matmuls on Ampere and newer (a free speed-up; no-op elsewhere)."""
+    from gpu_tuning import tf32_enabled
+
+    if torch.cuda.is_available() and tf32_enabled(torch.cuda.get_device_capability()):
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+
+
+def _autocast_dtype_name():
+    from envconfig import env_str
+    from gpu_tuning import autocast_dtype
+
+    capability = torch.cuda.get_device_capability() if torch.cuda.is_available() else None
+    return autocast_dtype(capability, env_str("SAM2_AUTOCAST_DTYPE", "auto"))
+
+
 def sam2_autocast(device):
     """Context manager for SAM 2 inference dtypes.
 
@@ -44,6 +61,9 @@ def sam2_autocast(device):
     doing the same keeps input, memory and weights in one dtype and halves
     VRAM. On CPU there is no bfloat16 memory path, so plain float32 is used.
     """
+    if device == "cuda" and _autocast_dtype_name() == "fp16":
+        # Turing/Volta have no fast bfloat16; SAM2_AUTOCAST_DTYPE=auto picks fp16 there.
+        return torch.autocast(device_type="cuda", dtype=torch.float16)
     if device == "cuda":
         return torch.autocast(device_type="cuda", dtype=torch.bfloat16)
     return contextlib.nullcontext()

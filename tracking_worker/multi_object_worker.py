@@ -11,12 +11,12 @@ from PIL import Image
 
 from sam2.build_sam import build_sam2_video_predictor
 
-from envconfig import env_int
+from envconfig import env_int, env_str
+from gpu_tuning import WriterPool, offload_state
 from common import (
     MODEL_CONFIGS,
     SAM2_ROOT,
     canonicalize_class_names,
-    get_frames,
     load_classes,
     mask_to_bbox,
     bbox_to_yolo,
@@ -24,6 +24,7 @@ from common import (
     object_visible_at_frame,
     resolve_object_start_frames,
     object_prompts_for_chunk,
+    configure_cuda_math,
     sam2_autocast,
 )
 
@@ -103,8 +104,17 @@ def create_annotations_xml(
     return xml_path
 
 
+def write_frame_outputs(preview_dir, labels_dir, mask_dir, frame_idx, overlay, yolo_lines, masks, quality):
+    """Write one frame's mask PNGs, label file and preview. Runs on a writer thread."""
+    for obj_id, mask in masks:
+        Image.fromarray(mask * 255).save(os.path.join(mask_dir, f"{frame_idx:06d}_obj{obj_id}.png"))
+    with open(os.path.join(labels_dir, f"{frame_idx:06d}.txt"), "w") as f:
+        f.write("\n".join(yolo_lines))
+    Image.fromarray(overlay).save(os.path.join(preview_dir, f"{frame_idx:06d}.jpg"), quality=quality)
+
+
 def write_empty_frame(
-    frame_idx, frame_array, preview_dir, labels_dir, frame_sizes, frame_annotations
+    frame_idx, frame_array, preview_dir, labels_dir, frame_sizes, frame_annotations, quality=95
 ):
     """Write a preview + empty label row for a frame with no tracked objects.
 
@@ -114,7 +124,7 @@ def write_empty_frame(
     frame_sizes[frame_idx] = (frame_array.shape[1], frame_array.shape[0])
     frame_annotations[frame_idx] = []
     Image.fromarray(frame_array).save(
-        os.path.join(preview_dir, f"{frame_idx:06d}.jpg"), quality=95
+        os.path.join(preview_dir, f"{frame_idx:06d}.jpg"), quality=quality
     )
     with open(os.path.join(labels_dir, f"{frame_idx:06d}.txt"), "w"):
         pass
@@ -221,6 +231,7 @@ def main():
     print(f"Device: {device}")
     if device == "cuda":
         print("GPU:", torch.cuda.get_device_name(0))
+        configure_cuda_math()
 
     # SAM2
     print("Loading SAM2 video predictor...")
@@ -243,8 +254,18 @@ def main():
     # CPU state offload costs only a few fps and makes VRAM usage flat with
     # object count. Video frames stay offloaded too; async loading overlaps
     # frame decode with inference on CUDA.
+    # Video frames stay offloaded; the memory bank is offloaded unless it fits in VRAM
+    # (SAM2_OFFLOAD_STATE_TO_CPU=auto|true|false).
     offload_video_to_cpu = True
-    offload_state_to_cpu = True
+    free_vram = torch.cuda.mem_get_info()[0] if device == "cuda" else None
+    offload_state_to_cpu = offload_state(
+        env_str("SAM2_OFFLOAD_STATE_TO_CPU", "auto"), free_vram, len(objects), chunk_size
+    )
+    preview_quality = env_int("SAM2_PREVIEW_JPEG_QUALITY", 95, minimum=1)
+    writers = WriterPool(
+        threads=env_int("SAM2_WRITER_THREADS", 4, minimum=1),
+        max_pending=env_int("SAM2_WRITER_QUEUE", 64, minimum=1),
+    )
     async_loading_frames = device == "cuda"
     print(
         "SAM2 memory mode: "
@@ -256,7 +277,7 @@ def main():
     # Track
     print(f"Starting tracking in chunks of {chunk_size} frames...")
     processed_frames = 0
-    while processed_frames < total_frames:
+    while True:
         chunk_start = processed_frames
         with tempfile.TemporaryDirectory(prefix="sam2-frames-") as chunk_dir:
             # BGR frames decoded once per chunk: written as JPEGs for SAM 2
@@ -293,6 +314,7 @@ def main():
                         labels_dir,
                         frame_sizes,
                         frame_annotations,
+                        preview_quality,
                     )
                 processed_frames += chunk_frame_count
                 print(f"Completed {processed_frames}/{total_frames} frames.")
@@ -314,6 +336,7 @@ def main():
                     labels_dir,
                     frame_sizes,
                     frame_annotations,
+                    preview_quality,
                 )
 
             # Run SAM 2 inference under bfloat16 autocast on CUDA (upstream
@@ -353,6 +376,7 @@ def main():
                     yolo_lines = []
                     frame_annotations[frame_idx] = []
                     overlay = frame_array.copy()
+                    frame_masks = []
                     for object_index, obj_id in enumerate(out_obj_ids):
 
                         obj = next((candidate for candidate in active_objects if candidate["id"] == obj_id), None)
@@ -363,8 +387,7 @@ def main():
 
                         mask = out_mask_logits[object_index] > 0
                         mask = mask.squeeze().detach().cpu().numpy().astype(np.uint8)
-                        mask_path = os.path.join(mask_dir, f"{frame_idx:06d}_obj{obj_id}.png")
-                        Image.fromarray(mask * 255).save(mask_path)
+                        frame_masks.append((obj_id, mask))
 
                         bbox = mask_to_bbox(mask)
                         if bbox is None:
@@ -382,22 +405,29 @@ def main():
                             overlay[mask == 1] * 0.5 + np.array([255, 0, 0]) * 0.5
                         ).astype(np.uint8)
 
-                    label_path = os.path.join(labels_dir, f"{frame_idx:06d}.txt")
-                    with open(label_path, "w") as f:
-                        f.write("\n".join(yolo_lines))
-
-                    preview_path = os.path.join(preview_dir, f"{frame_idx:06d}.jpg")
-                    Image.fromarray(overlay).save(preview_path, quality=95)
+                    # The GPU loop only queues the writes; encoding happens on writer threads.
+                    writers.submit(
+                        write_frame_outputs, preview_dir, labels_dir, mask_dir, frame_idx,
+                        overlay, yolo_lines, frame_masks, preview_quality,
+                    )
                     print(f"Frame {frame_idx}: {len(yolo_lines)} objects")
 
             # With state offloaded to CPU the GPU cache is small and stable;
             # calling empty_cache() here would only force re-allocation and a
             # device sync between chunks.
             del inference_state
+            writers.drain()
             processed_frames += chunk_frame_count
             print(f"Completed {processed_frames}/{total_frames} frames.")
 
     cap.release()
+    writers.close()
+    if processed_frames != total_frames:
+        print(
+            f"Warning: the video reported {total_frames} frames but {processed_frames} were decoded; "
+            "using the decoded count."
+        )
+        frame_files = [f"frame_{i:06d}.jpg" for i in range(processed_frames)]
 
     # Annotations XML (CVAT 1.1 image-task format — a standard, plain artifact)
     print()
