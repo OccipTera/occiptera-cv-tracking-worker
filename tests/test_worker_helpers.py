@@ -8,7 +8,6 @@ rely on.
 
 import numpy as np
 import pytest
-
 from common import (
     bbox_to_yolo,
     canonicalize_class_names,

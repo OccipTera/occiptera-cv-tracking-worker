@@ -2,7 +2,6 @@ import threading
 import time
 
 import pytest
-
 from gpu_tuning import WriterPool, autocast_dtype, offload_state, tf32_enabled
 
 GIB = 1024**3
