@@ -20,3 +20,17 @@ on whatever stack it is pointed at. It is how the plan 06 numbers were taken.
 Tracking time depends on the GPU, the model and the clip, so only compare runs
 made on the same hardware with the same arguments. Peak VRAM and host memory are
 not recorded by the script; watch `nvidia-smi` or the container's memory meanwhile.
+
+## API load (`api_load.py`)
+
+Ten virtual users browse (job list, a job, logs, quality issues, catalog, annotations) and save annotations while two
+simulated running jobs publish 20 log lines a second each to their Redis streams and three clients follow the live
+streams. It needs no GPU.
+
+    python benchmarks/api_load.py --url http://127.0.0.1:18000 --redis-port 6379 --users 10 --seconds 60
+
+It prints per-endpoint p50/p95/p99/max, error counts, how many live events were published and received, and the API's
+event-loop lag before and after. Targets (plan 06): queries p95 under 100 ms, commands p95 under 300 ms, nothing over 1 s,
+loop lag p99 under 20 ms. Run it against Azurite and a local Redis for repeatable numbers; against a real storage account
+the command times will differ because every write is a network call.
+
