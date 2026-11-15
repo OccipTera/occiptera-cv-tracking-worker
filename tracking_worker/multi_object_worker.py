@@ -1,32 +1,31 @@
+import json
 import os
 import sys
-import json
 import tempfile
 import xml.etree.ElementTree as ET
-import cv2  # Added OpenCV import for video processing
 
+import cv2  # Added OpenCV import for video processing
 import numpy as np
 import torch
-from PIL import Image
-
-from sam2.build_sam import build_sam2_video_predictor
-
-from envconfig import env_int, env_str
-from gpu_tuning import WriterPool, boundary_prompt_mode, chunk_frames, offload_state
 from common import (
     MODEL_CONFIGS,
     SAM2_ROOT,
+    bbox_to_yolo,
     canonicalize_class_names,
+    configure_cuda_math,
+    format_yolo_line,
     load_classes,
     mask_to_bbox,
-    bbox_to_yolo,
-    format_yolo_line,
-    object_visible_at_frame,
-    resolve_object_start_frames,
     object_prompts_for_chunk,
-    configure_cuda_math,
+    object_visible_at_frame,
+    prepare_checkpoint,
+    resolve_object_start_frames,
     sam2_autocast,
 )
+from envconfig import env_int, env_str
+from gpu_tuning import WriterPool, boundary_prompt_mode, chunk_frames, offload_state
+from PIL import Image
+from sam2.build_sam import build_sam2_video_predictor
 
 
 def create_annotations_xml(
@@ -238,7 +237,8 @@ def main():
     os.chdir(SAM2_ROOT)
     
     config_file = MODEL_CONFIGS.get(model_id, MODEL_CONFIGS["base_plus"])
-    predictor = build_sam2_video_predictor(config_file["config"], config_file["checkpoint"], device=device)
+    checkpoint = prepare_checkpoint(config_file)
+    predictor = build_sam2_video_predictor(config_file["config"], checkpoint, device=device)
     print("SAM2 video predictor loaded.")
 
     # Annotation storage

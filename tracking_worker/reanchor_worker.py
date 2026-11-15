@@ -1,23 +1,23 @@
+import json
 import os
 import sys
-import json
 
 import numpy as np
 import torch
-
-from PIL import Image
-from envconfig import env_int
-from sam2.build_sam import build_sam2_video_predictor # type: ignore
 from common import (
     SAM2_ROOT,
+    bbox_to_yolo,
     get_frames,
     load_classes,
     mask_to_bbox,
-    bbox_to_yolo,
+    prepare_checkpoint,
     resolve_model_config,
     resolve_reanchor_output_dir,
     sam2_autocast,
 )
+from envconfig import env_int
+from PIL import Image
+from sam2.build_sam import build_sam2_video_predictor  # type: ignore
 
 
 # Load object manifest
@@ -237,7 +237,7 @@ def main():
     print(f"Re-anchor model: {model_id or 'base_plus'}")
     predictor = build_sam2_video_predictor(
         model_config["config"],
-        model_config["checkpoint"],
+        prepare_checkpoint(model_config),
         device=device,
     )
 

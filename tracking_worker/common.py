@@ -6,19 +6,32 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from checkpoints import ensure_checkpoint
+from envconfig import env_str
 
 from foundry_api.catalog import load_catalog
 
 SAM2_ROOT = "/opt/sam2"
+CHECKPOINT_DIR = env_str("SAM2_CHECKPOINT_DIR", f"{SAM2_ROOT}/checkpoints")
 
 # Map model IDs to checkpoint files and config paths (the list lives in foundry_api/catalog.yaml).
 MODEL_CONFIGS = {
-    model.id: {"checkpoint": f"{SAM2_ROOT}/checkpoints/{model.checkpoint}", "config": model.config}
+    model.id: {
+        "checkpoint": f"{CHECKPOINT_DIR}/{model.checkpoint}",
+        "config": model.config,
+        "url": model.url,
+        "sha256": model.sha256,
+    }
     for model in load_catalog().tracking_models
 }
 DEFAULT_MODEL_ID = load_catalog().default_tracking_model.id
 
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png")
+
+
+def prepare_checkpoint(model_config):
+    """Make sure the model's checkpoint file is on disk (download and verify it if not); returns its path."""
+    return ensure_checkpoint(model_config["checkpoint"], model_config.get("url", ""), model_config.get("sha256", ""))
 
 
 def resolve_model_config(model_id):
