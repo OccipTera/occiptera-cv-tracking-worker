@@ -8,7 +8,6 @@ rely on.
 
 import numpy as np
 import pytest
-
 from common import (
     bbox_to_yolo,
     canonicalize_class_names,
@@ -194,3 +193,13 @@ def test_resolve_object_start_frames_rejects_reanchor_at_start_frame():
             30.0,
             100,
         )
+
+
+def test_reanchor_request_items_cover_batches_and_older_single_requests():
+    from workers.handlers.reanchor import request_items
+
+    batch = {"items": [{"object_id": 1, "class_id": 0, "start_frame": 3, "bbox": {}},
+                       {"object_id": 2, "class_id": 1, "start_frame": 9, "bbox": {}}]}
+    assert [i["object_id"] for i in request_items(batch)] == [1, 2]
+    single = {"object_id": 7, "class_id": 2, "start_frame": 4, "bbox": {"x1": 1}}
+    assert request_items(single) == [{"object_id": 7, "class_id": 2, "start_frame": 4, "bbox": {"x1": 1}}]

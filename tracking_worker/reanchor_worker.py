@@ -1,23 +1,23 @@
+import json
 import os
 import sys
-import json
-from pathlib import Path
 
 import numpy as np
 import torch
-
-from PIL import Image
-from sam2.build_sam import build_sam2_video_predictor # type: ignore
 from common import (
     SAM2_ROOT,
+    bbox_to_yolo,
     get_frames,
     load_classes,
     mask_to_bbox,
-    bbox_to_yolo,
+    prepare_checkpoint,
     resolve_model_config,
     resolve_reanchor_output_dir,
     sam2_autocast,
 )
+from envconfig import env_int
+from PIL import Image
+from sam2.build_sam import build_sam2_video_predictor  # type: ignore
 
 
 # Load object manifest
@@ -167,6 +167,14 @@ def main():
     y2 = int(sys.argv[11])
     model_id = sys.argv[13] if len(sys.argv) >= 14 else "base_plus"
 
+    # The extracted frames may start part-way into the video: ``frame_offset`` is the
+    # video frame that file 000000 holds. Frame numbers on the command line and in
+    # output file names are video frames; the predictor works on file indexes.
+    frame_offset = env_int("REANCHOR_FRAME_OFFSET", 0, minimum=0)
+    video_start, video_end = start_frame, end_frame
+    start_frame -= frame_offset
+    end_frame -= frame_offset
+
     # Validate
     if end_frame < start_frame:
         print("End frame must be >= start frame.")
@@ -201,7 +209,7 @@ def main():
         f"Class: {target_class_id} " f"({class_names.get(target_class_id, 'unknown')})"
     )
 
-    print(f"Range: {start_frame} -> {end_frame}")
+    print(f"Range: {video_start} -> {video_end}")
     print(f"New box: " f"({x1}, {y1}) -> ({x2}, {y2})")
 
     # Objects
@@ -229,7 +237,7 @@ def main():
     print(f"Re-anchor model: {model_id or 'base_plus'}")
     predictor = build_sam2_video_predictor(
         model_config["config"],
-        model_config["checkpoint"],
+        prepare_checkpoint(model_config),
         device=device,
     )
 
@@ -305,7 +313,7 @@ def main():
     # Propagate ONLY through requested range
     print()
     print("Re-tracking corrected range...")
-    print(f"Frames {start_frame} -> {end_frame}")
+    print(f"Frames {video_start} -> {video_end}")
     processed = 0
 
     with sam2_autocast(device):
@@ -316,14 +324,17 @@ def main():
         ) in predictor.propagate_in_video(
             inference_state,
             start_frame_idx=start_frame,
+            max_frame_num_to_track=end_frame - start_frame,
             reverse=False,
         ):
+            local_idx = frame_idx
+            frame_idx = local_idx + frame_offset
 
             # HARD STOP
             # SAM2 may continue yielding frames after end_frame.
             # Do NOT touch them.
-            if frame_idx > end_frame:
-                print(f"Reached end frame {end_frame}. " "Stopping.")
+            if local_idx > end_frame:
+                print(f"Reached end frame {video_end}. " "Stopping.")
                 break
 
             if frame_idx in ignored_frames or target_obj_id in not_visible.get(frame_idx, set()):
@@ -355,7 +366,7 @@ def main():
             # This preserves other objects.
             rebuild_frame_labels(
                 frame_idx=frame_idx,
-                frame_path=frames[frame_idx],
+                frame_path=frames[local_idx],
                 mask_dir=mask_dir,
                 labels_dir=labels_dir,
                 object_classes=object_classes,
@@ -371,7 +382,7 @@ def main():
     print("RE-ANCHOR COMPLETE")
     print("=" * 60)
     print(f"Object: {target_obj_id}")
-    print(f"Range: {start_frame} -> {end_frame}")
+    print(f"Range: {video_start} -> {video_end}")
     print(f"Frames updated: {processed}")
     print("Frames outside the requested range " "were not modified.")
 

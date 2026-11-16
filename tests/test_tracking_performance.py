@@ -69,19 +69,17 @@ def test_worker_files_exist():
     assert REANCHOR_WORKER.is_file()
 
 
-def test_multi_object_worker_offloads_state_to_cpu():
-    """The per-object mask-memory bank must live in CPU RAM, not VRAM.
+def test_multi_object_worker_decides_state_offload_from_free_vram():
+    """The per-object mask-memory bank stays in CPU RAM unless it fits in VRAM.
 
-    The old code was ``offload_state_to_cpu = device != "cuda"`` — on a GPU
-    that kept every object's memory bank on the card for the whole chunk,
-    which is what made multi-object runs exhaust VRAM.
+    Always offloading (the old rule) is safe on a 16 GB card but slow on a
+    24 GB or larger one with few objects. ``offload_state`` (tested in
+    test_gpu_tuning) decides, with SAM2_OFFLOAD_STATE_TO_CPU as the override.
     """
+    source = MULTI_OBJECT_WORKER.read_text(encoding="utf-8")
+    assert "offload_state(" in source and "SAM2_OFFLOAD_STATE_TO_CPU" in source
+    assert "mem_get_info" in source, "the decision needs the free VRAM"
     tree = _parse(MULTI_OBJECT_WORKER)
-    assert _assigned_true("offload_state_to_cpu", tree), (
-        "multi_object_worker.py must set offload_state_to_cpu = True "
-        "unconditionally; keeping the mask-memory bank on the GPU makes "
-        "VRAM usage grow with object count and stalls/OOMs multi-object runs"
-    )
     assert _assigned_true("offload_video_to_cpu", tree), (
         "multi_object_worker.py must set offload_video_to_cpu = True so "
         "chunk frames do not occupy VRAM"

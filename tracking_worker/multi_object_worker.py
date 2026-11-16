@@ -1,30 +1,31 @@
+import json
 import os
 import sys
-import json
 import tempfile
 import xml.etree.ElementTree as ET
-import cv2  # Added OpenCV import for video processing
 
+import cv2  # Added OpenCV import for video processing
 import numpy as np
 import torch
-from PIL import Image
-
-from sam2.build_sam import build_sam2_video_predictor
-
 from common import (
     MODEL_CONFIGS,
     SAM2_ROOT,
+    bbox_to_yolo,
     canonicalize_class_names,
-    get_frames,
+    configure_cuda_math,
+    format_yolo_line,
     load_classes,
     mask_to_bbox,
-    bbox_to_yolo,
-    format_yolo_line,
-    object_visible_at_frame,
-    resolve_object_start_frames,
     object_prompts_for_chunk,
+    object_visible_at_frame,
+    prepare_checkpoint,
+    resolve_object_start_frames,
     sam2_autocast,
 )
+from envconfig import env_int, env_str
+from gpu_tuning import WriterPool, boundary_prompt_mode, chunk_frames, offload_state
+from PIL import Image
+from sam2.build_sam import build_sam2_video_predictor
 
 
 def create_annotations_xml(
@@ -102,8 +103,17 @@ def create_annotations_xml(
     return xml_path
 
 
+def write_frame_outputs(preview_dir, labels_dir, mask_dir, frame_idx, overlay, yolo_lines, masks, quality):
+    """Write one frame's mask PNGs, label file and preview. Runs on a writer thread."""
+    for obj_id, mask in masks:
+        Image.fromarray(mask * 255).save(os.path.join(mask_dir, f"{frame_idx:06d}_obj{obj_id}.png"))
+    with open(os.path.join(labels_dir, f"{frame_idx:06d}.txt"), "w") as f:
+        f.write("\n".join(yolo_lines))
+    Image.fromarray(overlay).save(os.path.join(preview_dir, f"{frame_idx:06d}.jpg"), quality=quality)
+
+
 def write_empty_frame(
-    frame_idx, frame_array, preview_dir, labels_dir, frame_sizes, frame_annotations
+    frame_idx, frame_array, preview_dir, labels_dir, frame_sizes, frame_annotations, quality=95
 ):
     """Write a preview + empty label row for a frame with no tracked objects.
 
@@ -113,7 +123,7 @@ def write_empty_frame(
     frame_sizes[frame_idx] = (frame_array.shape[1], frame_array.shape[0])
     frame_annotations[frame_idx] = []
     Image.fromarray(frame_array).save(
-        os.path.join(preview_dir, f"{frame_idx:06d}.jpg"), quality=95
+        os.path.join(preview_dir, f"{frame_idx:06d}.jpg"), quality=quality
     )
     with open(os.path.join(labels_dir, f"{frame_idx:06d}.txt"), "w"):
         pass
@@ -220,13 +230,15 @@ def main():
     print(f"Device: {device}")
     if device == "cuda":
         print("GPU:", torch.cuda.get_device_name(0))
+        configure_cuda_math()
 
     # SAM2
     print("Loading SAM2 video predictor...")
     os.chdir(SAM2_ROOT)
     
     config_file = MODEL_CONFIGS.get(model_id, MODEL_CONFIGS["base_plus"])
-    predictor = build_sam2_video_predictor(config_file["config"], config_file["checkpoint"], device=device)
+    checkpoint = prepare_checkpoint(config_file)
+    predictor = build_sam2_video_predictor(config_file["config"], checkpoint, device=device)
     print("SAM2 video predictor loaded.")
 
     # Annotation storage
@@ -235,15 +247,38 @@ def main():
     current_boxes = {
         obj["id"]: [float(value) for value in obj["box"]] for obj in objects
     }
-    chunk_size = max(1, int(os.environ.get("SAM2_TRACKING_CHUNK_SIZE", "360")))
+    total_vram = torch.cuda.get_device_properties(0).total_memory if device == "cuda" else None
+    chunk_size = chunk_frames(
+        env_int("SAM2_TRACKING_CHUNK_SIZE", 0, minimum=0) or None,
+        total_vram,
+        width * height * 3,
+        env_int("SAM2_CHUNK_RAM_MB", 4096, minimum=64) * 1024 * 1024,
+    )
+    boundary_mode = boundary_prompt_mode(env_str("SAM2_BOUNDARY_PROMPT", "mask"))
+    lost_after = env_int("SAM2_LOST_AFTER_FRAMES", 30, minimum=1)
+    # What each object looked like when last seen, for carrying it into the next chunk.
+    last_masks: dict[int, np.ndarray] = {}
+    empty_run: dict[int, int] = {}
+    lost: set[int] = set()
+    print(f"Chunk size: {chunk_size} frames, boundary prompt: {boundary_mode}")
     # The mask-memory bank is stored per object per frame (~10MB each at
     # 1024x1024). Keeping it on the GPU for every object in a chunk is what
     # makes multi-object runs exhaust VRAM (5 objects x 360 frames ~ 18GB);
     # CPU state offload costs only a few fps and makes VRAM usage flat with
     # object count. Video frames stay offloaded too; async loading overlaps
     # frame decode with inference on CUDA.
+    # Video frames stay offloaded; the memory bank is offloaded unless it fits in VRAM
+    # (SAM2_OFFLOAD_STATE_TO_CPU=auto|true|false).
     offload_video_to_cpu = True
-    offload_state_to_cpu = True
+    free_vram = torch.cuda.mem_get_info()[0] if device == "cuda" else None
+    offload_state_to_cpu = offload_state(
+        env_str("SAM2_OFFLOAD_STATE_TO_CPU", "auto"), free_vram, len(objects), chunk_size
+    )
+    preview_quality = env_int("SAM2_PREVIEW_JPEG_QUALITY", 95, minimum=1)
+    writers = WriterPool(
+        threads=env_int("SAM2_WRITER_THREADS", 4, minimum=1),
+        max_pending=env_int("SAM2_WRITER_QUEUE", 64, minimum=1),
+    )
     async_loading_frames = device == "cuda"
     print(
         "SAM2 memory mode: "
@@ -255,7 +290,7 @@ def main():
     # Track
     print(f"Starting tracking in chunks of {chunk_size} frames...")
     processed_frames = 0
-    while processed_frames < total_frames:
+    while True:
         chunk_start = processed_frames
         with tempfile.TemporaryDirectory(prefix="sam2-frames-") as chunk_dir:
             # BGR frames decoded once per chunk: written as JPEGs for SAM 2
@@ -292,6 +327,7 @@ def main():
                         labels_dir,
                         frame_sizes,
                         frame_annotations,
+                        preview_quality,
                     )
                 processed_frames += chunk_frame_count
                 print(f"Completed {processed_frames}/{total_frames} frames.")
@@ -304,6 +340,20 @@ def main():
                 chunk_start,
                 chunk_end,
             )
+            # An object that disappeared for good is not re-prompted from a stale box.
+            chunk_prompts = [
+                p for p in chunk_prompts
+                if not (p[0] in lost and object_start_frames[p[0]] < chunk_start and p[1] == 0)
+            ]
+            if not chunk_prompts:
+                for local_frame_idx in range(chunk_frame_count):
+                    write_empty_frame(
+                        chunk_start + local_frame_idx, chunk_arrays[local_frame_idx], preview_dir,
+                        labels_dir, frame_sizes, frame_annotations, preview_quality,
+                    )
+                processed_frames += chunk_frame_count
+                print(f"Completed {processed_frames}/{total_frames} frames.")
+                continue
             first_prompt_frame = min(frame_idx for _, frame_idx, _ in chunk_prompts)
             for local_frame_idx in range(first_prompt_frame):
                 write_empty_frame(
@@ -313,6 +363,7 @@ def main():
                     labels_dir,
                     frame_sizes,
                     frame_annotations,
+                    preview_quality,
                 )
 
             # Run SAM 2 inference under bfloat16 autocast on CUDA (upstream
@@ -327,6 +378,16 @@ def main():
                 )
 
                 for object_id, frame_idx, bbox in chunk_prompts:
+                    resumed = object_start_frames[object_id] < chunk_start and frame_idx == 0
+                    if resumed and boundary_mode == "mask" and object_id in last_masks:
+                        # Carry the object over with its mask: more faithful than a box.
+                        predictor.add_new_mask(
+                            inference_state=inference_state,
+                            frame_idx=frame_idx,
+                            obj_id=object_id,
+                            mask=last_masks[object_id],
+                        )
+                        continue
                     predictor.add_new_points_or_box(
                         inference_state=inference_state,
                         frame_idx=frame_idx,
@@ -352,6 +413,7 @@ def main():
                     yolo_lines = []
                     frame_annotations[frame_idx] = []
                     overlay = frame_array.copy()
+                    frame_masks = []
                     for object_index, obj_id in enumerate(out_obj_ids):
 
                         obj = next((candidate for candidate in active_objects if candidate["id"] == obj_id), None)
@@ -362,14 +424,20 @@ def main():
 
                         mask = out_mask_logits[object_index] > 0
                         mask = mask.squeeze().detach().cpu().numpy().astype(np.uint8)
-                        mask_path = os.path.join(mask_dir, f"{frame_idx:06d}_obj{obj_id}.png")
-                        Image.fromarray(mask * 255).save(mask_path)
+                        frame_masks.append((obj_id, mask))
 
                         bbox = mask_to_bbox(mask)
                         if bbox is None:
                             print(f"Frame {frame_idx}: object {obj_id} empty")
+                            empty_run[obj_id] = empty_run.get(obj_id, 0) + 1
+                            if empty_run[obj_id] > lost_after and obj_id not in lost:
+                                lost.add(obj_id)
+                                print(f"Frame {frame_idx}: object {obj_id} lost")
                             continue
 
+                        empty_run[obj_id] = 0
+                        lost.discard(obj_id)
+                        last_masks[obj_id] = mask.astype(bool)
                         current_boxes[obj_id] = [float(value) for value in bbox]
                         class_id = obj["class_id"]
                         yolo = bbox_to_yolo(bbox, image_width, image_height)
@@ -381,22 +449,29 @@ def main():
                             overlay[mask == 1] * 0.5 + np.array([255, 0, 0]) * 0.5
                         ).astype(np.uint8)
 
-                    label_path = os.path.join(labels_dir, f"{frame_idx:06d}.txt")
-                    with open(label_path, "w") as f:
-                        f.write("\n".join(yolo_lines))
-
-                    preview_path = os.path.join(preview_dir, f"{frame_idx:06d}.jpg")
-                    Image.fromarray(overlay).save(preview_path, quality=95)
+                    # The GPU loop only queues the writes; encoding happens on writer threads.
+                    writers.submit(
+                        write_frame_outputs, preview_dir, labels_dir, mask_dir, frame_idx,
+                        overlay, yolo_lines, frame_masks, preview_quality,
+                    )
                     print(f"Frame {frame_idx}: {len(yolo_lines)} objects")
 
             # With state offloaded to CPU the GPU cache is small and stable;
             # calling empty_cache() here would only force re-allocation and a
             # device sync between chunks.
             del inference_state
+            writers.drain()
             processed_frames += chunk_frame_count
             print(f"Completed {processed_frames}/{total_frames} frames.")
 
     cap.release()
+    writers.close()
+    if processed_frames != total_frames:
+        print(
+            f"Warning: the video reported {total_frames} frames but {processed_frames} were decoded; "
+            "using the decoded count."
+        )
+        frame_files = [f"frame_{i:06d}.jpg" for i in range(processed_frames)]
 
     # Annotations XML (CVAT 1.1 image-task format — a standard, plain artifact)
     print()

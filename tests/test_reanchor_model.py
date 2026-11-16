@@ -6,6 +6,7 @@ that carry no ``modelId``.
 """
 
 from common import MODEL_CONFIGS, resolve_model_config
+
 from foundry_api.models import ObjectTrack
 
 

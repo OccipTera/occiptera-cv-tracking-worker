@@ -6,26 +6,32 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from checkpoints import ensure_checkpoint
+from envconfig import env_str
+
+from foundry_api.catalog import load_catalog
 
 SAM2_ROOT = "/opt/sam2"
+CHECKPOINT_DIR = env_str("SAM2_CHECKPOINT_DIR", f"{SAM2_ROOT}/checkpoints")
 
-# Map model IDs to checkpoint files and config paths
+# Map model IDs to checkpoint files and config paths (the list lives in foundry_api/catalog.yaml).
 MODEL_CONFIGS = {
-    "base_plus": {
-        "checkpoint": f"{SAM2_ROOT}/checkpoints/sam2.1_hiera_base_plus.pt",
-        "config": "configs/sam2.1/sam2.1_hiera_b+.yaml"
-    },
-    "large": {
-        "checkpoint": f"{SAM2_ROOT}/checkpoints/sam2.1_hiera_large.pt",
-        "config": "configs/sam2.1/sam2.1_hiera_l.yaml"
-    },
-    "tiny": {
-        "checkpoint": f"{SAM2_ROOT}/checkpoints/sam2.1_hiera_tiny.pt",
-        "config": "configs/sam2.1/sam2.1_hiera_t.yaml"
+    model.id: {
+        "checkpoint": f"{CHECKPOINT_DIR}/{model.checkpoint}",
+        "config": model.config,
+        "url": model.url,
+        "sha256": model.sha256,
     }
+    for model in load_catalog().tracking_models
 }
+DEFAULT_MODEL_ID = load_catalog().default_tracking_model.id
 
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png")
+
+
+def prepare_checkpoint(model_config):
+    """Make sure the model's checkpoint file is on disk (download and verify it if not); returns its path."""
+    return ensure_checkpoint(model_config["checkpoint"], model_config.get("url", ""), model_config.get("sha256", ""))
 
 
 def resolve_model_config(model_id):
@@ -34,7 +40,24 @@ def resolve_model_config(model_id):
     Falls back to ``base_plus`` for missing or unknown ids so a legacy or
     malformed job file still runs instead of crashing.
     """
-    return MODEL_CONFIGS.get(model_id or "base_plus", MODEL_CONFIGS["base_plus"])
+    return MODEL_CONFIGS.get(model_id or DEFAULT_MODEL_ID, MODEL_CONFIGS[DEFAULT_MODEL_ID])
+
+
+def configure_cuda_math():
+    """Enable TF32 matmuls on Ampere and newer (a free speed-up; no-op elsewhere)."""
+    from gpu_tuning import tf32_enabled
+
+    if torch.cuda.is_available() and tf32_enabled(torch.cuda.get_device_capability()):
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+
+
+def _autocast_dtype_name():
+    from envconfig import env_str
+    from gpu_tuning import autocast_dtype
+
+    capability = torch.cuda.get_device_capability() if torch.cuda.is_available() else None
+    return autocast_dtype(capability, env_str("SAM2_AUTOCAST_DTYPE", "auto"))
 
 
 def sam2_autocast(device):
@@ -51,6 +74,9 @@ def sam2_autocast(device):
     doing the same keeps input, memory and weights in one dtype and halves
     VRAM. On CPU there is no bfloat16 memory path, so plain float32 is used.
     """
+    if device == "cuda" and _autocast_dtype_name() == "fp16":
+        # Turing/Volta have no fast bfloat16; SAM2_AUTOCAST_DTYPE=auto picks fp16 there.
+        return torch.autocast(device_type="cuda", dtype=torch.float16)
     if device == "cuda":
         return torch.autocast(device_type="cuda", dtype=torch.bfloat16)
     return contextlib.nullcontext()
