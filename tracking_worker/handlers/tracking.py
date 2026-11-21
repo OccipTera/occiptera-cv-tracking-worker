@@ -20,7 +20,8 @@ from pathlib import Path
 
 from common_logging.worker_log import WorkerEventMapper
 from foundry_api.blob.client import BlobModifiedError
-from foundry_api.review_index import write_review_index
+from foundry_api.review_index import update_review_index, write_review_index
+from workers.dataset_merge import merge_subset
 from workers.events import legacy_sink
 from workers.runner import Cancelled, NonRetryable, RunContext
 from workers.services import tracking_service as legacy
@@ -78,6 +79,10 @@ def _run_tracking(ctx: RunContext) -> dict:
             classes_path = scratch_dir / "classes.json"
             objects_path.write_text(json.dumps(request["objects"]), encoding="utf-8")
             classes_path.write_text(json.dumps(request["classes"]), encoding="utf-8")
+
+            # A run for only some objects adds to the dataset that is already there: stage it first, so the
+            # other objects' masks are kept and labels can be rebuilt from every mask.
+            staged_dir = _stage_existing(ctx, request, job_id, scratch_dir) if request.get("merge") else None
 
             ctx.report("tracking", 0.0)
             process = subprocess.Popen(
@@ -157,9 +162,12 @@ def _run_tracking(ctx: RunContext) -> dict:
             ctx.report("publishing", 99.0)
             ctx.check_cancel()
             # Blob errors propagate as ordinary exceptions -> retryable.
-            # The review index lets the API serve Review without downloading the dataset.
-            write_review_index(request["output_dir"])
-            legacy._publish_dataset(request, job_id, log_file)
+            if request.get("merge") and staged_dir is not None:
+                _publish_merged(request, job_id, log_file, scratch_dir, staged_dir)
+            else:
+                # The review index lets the API serve Review without downloading the dataset.
+                write_review_index(request["output_dir"])
+                legacy._publish_dataset(request, job_id, log_file)
             legacy._write_job_log(
                 log_file, job_id, f"Worker process exited with code {process.returncode}",
                 event="worker_finished", nats_event="worker.output", tenant_id=tenant_id,
@@ -167,6 +175,38 @@ def _run_tracking(ctx: RunContext) -> dict:
             return {"frames": high_water, "totalFrames": video_total}
         finally:
             legacy._remove_cached_video(request, job_id)
+
+
+def _stage_existing(ctx: RunContext, request: dict, job_id: str, scratch_dir: Path) -> Path:
+    """Download what a merge needs from the job's dataset: every mask, the objects list and the review index."""
+    from foundry_api.blob import StagingArea, keys
+    from foundry_api.config import load_settings
+
+    settings = load_settings()
+    container = request.get("dataset_container") or settings.blob.dataset_container
+    staged = scratch_dir / "merge" / job_id / "dataset"
+    staged.mkdir(parents=True)
+    ctx.report("staging", 1.0)
+
+    def include(relative: str) -> bool:
+        return relative == "objects.json" or relative == "review/index.json" or relative.startswith("masks/")
+
+    StagingArea(legacy._blob_client(), settings).stage_prefix(container, keys.dataset_prefix(job_id), staged, include=include)
+    return staged
+
+
+def _publish_merged(request: dict, job_id: str, log_file: Path, scratch_dir: Path, staged_dir: Path) -> None:
+    """Fold the new masks into the staged dataset and publish only what changed, deleting the masks that went."""
+    subset_dir = Path(request["output_dir"])
+    objects = list(request.get("all_objects") or [])
+    merged = merge_subset(staged_dir, subset_dir, {int(i) for i in request.get("object_ids") or []}, objects)
+    if merged.frame_count:
+        if not update_review_index(staged_dir, 0, merged.frame_count - 1):
+            write_review_index(staged_dir)
+    publish_request = dict(request, output_dir=str(staged_dir))
+    legacy._publish_dataset(
+        publish_request, job_id, log_file, delete_missing=False, delete_paths=tuple(merged.removed_masks)
+    )
 
 
 def stop_child_on_cancel(ctx, process, finished, log_file, job_id, tenant_id) -> None:
