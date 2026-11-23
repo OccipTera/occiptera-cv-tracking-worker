@@ -28,7 +28,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install \
     numpy==2.5.2 \
-    pillow==12.3.0 \
+    pillow==13.0.0 \
     opencv-python-headless==5.0.0.93 \
     matplotlib==3.11.1 \
     hydra-core==1.3.5 \
