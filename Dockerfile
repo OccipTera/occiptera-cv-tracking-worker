@@ -1,5 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
+ARG PYTHON_IMAGE=python:3.12-slim-bookworm
+
 # The shared core package (occiptera-cv-core), built into /core. With a build context named core-src (the monorepo and
 # local builds: --build-context core-src=<core checkout>) it is installed from that folder; without one it is installed from
 # the release tag pinned in requirements_core.txt, using a read token passed as the BuildKit secret "core_token".
@@ -24,8 +26,6 @@ RUN --mount=type=secret,id=core_token --mount=type=bind,from=core-src,target=/sr
 # NVIDIA container runtime supplies the driver at start-up, so no CUDA base image is needed.
 # Only the default checkpoint is baked in; the others are downloaded on first use onto the
 # checkpoint volume (see tracking_worker/checkpoints.py and cvf_core/domain/catalog.yaml).
-
-ARG PYTHON_IMAGE=python:3.12-slim-bookworm
 
 FROM ${PYTHON_IMAGE} AS build
 
