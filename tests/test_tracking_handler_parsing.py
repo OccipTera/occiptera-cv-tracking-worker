@@ -1,6 +1,6 @@
 """The tracking handler derives progress from the model's own output lines."""
 
-from workers.handlers.tracking import _FRAME_LINE, _VIDEO_LINE
+from tracking_worker.handlers.tracking import _FRAME_LINE, _VIDEO_LINE
 
 
 def test_video_total_and_frame_lines_are_recognised():

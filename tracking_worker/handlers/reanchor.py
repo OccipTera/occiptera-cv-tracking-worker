@@ -21,11 +21,11 @@ from cvf_core.blob.client import BlobModifiedError
 from cvf_core.domain.review_index import update_review_index, write_review_index
 from cvf_core.logging.worker_log import WorkerEventMapper
 from cvf_core.settings.tunables import get_tunables
-from workers.envconfig import child_env
-from workers.events import legacy_sink
-from workers.handlers.tracking import stop_child_on_cancel
-from workers.runner import Cancelled, NonRetryable, RunContext
-from workers.services import tracking_service as legacy
+from cvf_core.worker import job_io as legacy
+from cvf_core.worker.envconfig import child_env
+from cvf_core.worker.events import legacy_sink
+from cvf_core.worker.runner import Cancelled, NonRetryable, RunContext
+from tracking_worker.handlers.tracking import stop_child_on_cancel
 
 
 def run_reanchor(ctx: RunContext) -> dict:
@@ -142,6 +142,7 @@ def _read_index_frame_count(blob, container: str, job_id: str) -> int | None:
     return int(index.get("frameCount") or 0) or None
 
 
+SCRIPT_DIR = Path(__file__).resolve().parents[1]  # the one-shot SAM 2 scripts live next to the handlers package
 _FRAME_FILE = re.compile(r"^(?:masks|labels)/(\d{6})[_.]")
 
 
@@ -175,7 +176,7 @@ def _reanchor_one(ctx, request, item, index, total, frames_dir, objects_path, cl
     ctx.report("reanchoring", progress_from)
     process = subprocess.Popen(
         [
-            sys.executable, str(legacy.WORKER_DIR / "reanchor_worker.py"),
+            sys.executable, str(SCRIPT_DIR / "reanchor_worker.py"),
             str(frames_dir), str(objects_path), str(classes_path),
             str(item["object_id"]), str(item["class_id"]), str(item["start_frame"]),
             str(frame_count - 1),

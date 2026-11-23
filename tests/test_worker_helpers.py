@@ -196,7 +196,7 @@ def test_resolve_object_start_frames_rejects_reanchor_at_start_frame():
 
 
 def test_reanchor_request_items_cover_batches_and_older_single_requests():
-    from workers.handlers.reanchor import request_items
+    from tracking_worker.handlers.reanchor import request_items
 
     batch = {"items": [{"object_id": 1, "class_id": 0, "start_frame": 3, "bbox": {}},
                        {"object_id": 2, "class_id": 1, "start_frame": 9, "bbox": {}}]}

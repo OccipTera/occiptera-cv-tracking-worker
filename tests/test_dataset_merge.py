@@ -18,7 +18,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from workers.dataset_merge import merge_subset
+from tracking_worker.dataset_merge import merge_subset
 
 FRAMES = 5
 WIDTH, HEIGHT = 20, 10

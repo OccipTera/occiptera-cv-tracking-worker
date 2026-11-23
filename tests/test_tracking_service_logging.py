@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from cvf_core.logging.worker_log import get_worker_publisher, reset_worker_publisher
-from workers.services import tracking_service as ts
+from cvf_core.worker import job_io as ts
 
 
 class FakeTransport:

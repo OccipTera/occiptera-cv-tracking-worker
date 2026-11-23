@@ -21,7 +21,7 @@ required.
 import ast
 from pathlib import Path
 
-WORKERS_DIR = Path(__file__).resolve().parents[1]
+WORKERS_DIR = Path(__file__).resolve().parents[1] / "tracking_worker"
 
 MULTI_OBJECT_WORKER = WORKERS_DIR / "multi_object_worker.py"
 REANCHOR_WORKER = WORKERS_DIR / "reanchor_worker.py"

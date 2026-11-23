@@ -2,7 +2,7 @@
 
 Same work as the legacy file poller's ``run_job`` - download the video, run
 ``multi_object_worker.py`` as a child process, publish the dataset - but driven
-by a :class:`~workers.runner.RunContext`: progress goes to the heartbeat, a
+by a :class:`~cvf_core.worker.runner.RunContext`: progress goes to the heartbeat, a
 cancel terminates the child, and all scratch lives in a private temp directory
 (no shared volume, no API-side paths).
 """
@@ -21,11 +21,12 @@ from pathlib import Path
 from cvf_core.blob.client import BlobModifiedError
 from cvf_core.domain.review_index import update_review_index, write_review_index
 from cvf_core.logging.worker_log import WorkerEventMapper
-from workers.dataset_merge import merge_subset
-from workers.events import legacy_sink
-from workers.runner import Cancelled, NonRetryable, RunContext
-from workers.services import tracking_service as legacy
+from cvf_core.worker import job_io as legacy
+from cvf_core.worker.events import legacy_sink
+from cvf_core.worker.runner import Cancelled, NonRetryable, RunContext
+from tracking_worker.dataset_merge import merge_subset
 
+SCRIPT_DIR = Path(__file__).resolve().parents[1]  # the one-shot SAM 2 scripts live next to the handlers package
 CANCEL_KILL_GRACE_SECONDS = 15
 
 # One of these per processed frame, e.g. ``Frame 41: 3 objects``. The model's
@@ -87,7 +88,7 @@ def _run_tracking(ctx: RunContext) -> dict:
             ctx.report("tracking", 0.0)
             process = subprocess.Popen(
                 [
-                    sys.executable, str(legacy.WORKER_DIR / "multi_object_worker.py"),
+                    sys.executable, str(SCRIPT_DIR / "multi_object_worker.py"),
                     video_path, str(objects_path), str(classes_path),
                     request["output_dir"], request["modelId"],
                 ],

@@ -3,9 +3,9 @@
 import threading
 
 from cvf_core.queue.messages import JobKind
-from workers.handlers import tracking as handler
-from workers.runner import RunContext
-from workers.services import tracking_service as legacy
+from cvf_core.worker import job_io as legacy
+from cvf_core.worker.runner import RunContext
+from tracking_worker.handlers import tracking as handler
 
 
 def test_stdout_lines_map_to_catalogue_events(monkeypatch):

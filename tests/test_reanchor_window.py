@@ -6,8 +6,8 @@ import cv2
 import numpy as np
 
 from cvf_core.queue.messages import JobKind
-from workers.handlers.reanchor import _extract_frames, frame_window
-from workers.runner import RunContext
+from cvf_core.worker.runner import RunContext
+from tracking_worker.handlers.reanchor import _extract_frames, frame_window
 
 
 def _ctx():
@@ -51,6 +51,6 @@ def test_without_a_last_frame_it_runs_to_the_end_and_a_start_past_the_end_writes
 
 
 def test_the_worker_maps_video_frames_to_extracted_files():
-    source = (__import__("pathlib").Path(__file__).resolve().parents[1] / "reanchor_worker.py").read_text(encoding="utf-8")
+    source = (__import__("pathlib").Path(__file__).resolve().parents[1] / "tracking_worker" / "reanchor_worker.py").read_text(encoding="utf-8")
     assert "REANCHOR_FRAME_OFFSET" in source and "max_frame_num_to_track" in source
     assert "frames[local_idx]" in source

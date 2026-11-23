@@ -7,7 +7,7 @@
 # The base is plain Debian + Python: the PyTorch wheels carry their own CUDA libraries, and the
 # NVIDIA container runtime supplies the driver at start-up, so no CUDA base image is needed.
 # Only the default checkpoint is baked in; the others are downloaded on first use onto the
-# checkpoint volume (see workers/checkpoints.py and cvf_core/domain/catalog.yaml).
+# checkpoint volume (see tracking_worker/checkpoints.py and cvf_core/domain/catalog.yaml).
 
 ARG PYTHON_IMAGE=python:3.12-slim-bookworm
 
@@ -85,10 +85,9 @@ COPY --from=build /opt/sam2 /opt/sam2
 RUN chown -R app /opt/sam2/checkpoints
 
 # Worker code and the packages it imports. Tests are excluded by .dockerignore.
-COPY workers/ /opt/workers/
+COPY services/tracking_worker/tracking_worker/ /opt/tracking_worker/
 # The shared core package (queue, blob, settings, domain, auth, logging).
 COPY packages/cvf_core/cvf_core/ /opt/cvf_core/
-COPY foundry_api/ /opt/foundry_api/
 
 ENV UPLOAD_DIR=/scratch \
     SAM2_VIDEO_CACHE_DIR=/scratch/videos \
@@ -98,7 +97,7 @@ ENV UPLOAD_DIR=/scratch \
 
 LABEL org.opencontainers.image.title="cv-foundry-worker-tracking"
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3     CMD ["python", "-m", "workers.liveness", "--max-age", "180"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3     CMD ["python", "-m", "cvf_core.worker.liveness", "--max-age", "180"]
 USER app
 WORKDIR /opt
-CMD ["python", "-m", "workers.main"]
+CMD ["python", "-m", "tracking_worker.main"]

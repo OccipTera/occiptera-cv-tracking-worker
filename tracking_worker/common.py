@@ -7,9 +7,9 @@ from pathlib import Path
 import numpy as np
 import torch
 from checkpoints import ensure_checkpoint
-from envconfig import env_str
 
 from cvf_core.domain.catalog import load_catalog
+from cvf_core.worker.envconfig import env_str
 
 SAM2_ROOT = "/opt/sam2"
 CHECKPOINT_DIR = env_str("SAM2_CHECKPOINT_DIR", f"{SAM2_ROOT}/checkpoints")
@@ -53,8 +53,9 @@ def configure_cuda_math():
 
 
 def _autocast_dtype_name():
-    from envconfig import env_str
     from gpu_tuning import autocast_dtype
+
+    from cvf_core.worker.envconfig import env_str
 
     capability = torch.cuda.get_device_capability() if torch.cuda.is_available() else None
     return autocast_dtype(capability, env_str("SAM2_AUTOCAST_DTYPE", "auto"))
