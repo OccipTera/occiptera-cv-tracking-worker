@@ -18,9 +18,9 @@ import threading
 from collections import deque
 from pathlib import Path
 
-from common_logging.worker_log import WorkerEventMapper
-from foundry_api.blob.client import BlobModifiedError
-from foundry_api.review_index import update_review_index, write_review_index
+from cvf_core.blob.client import BlobModifiedError
+from cvf_core.domain.review_index import update_review_index, write_review_index
+from cvf_core.logging.worker_log import WorkerEventMapper
 from workers.dataset_merge import merge_subset
 from workers.events import legacy_sink
 from workers.runner import Cancelled, NonRetryable, RunContext
@@ -179,10 +179,10 @@ def _run_tracking(ctx: RunContext) -> dict:
 
 def _stage_existing(ctx: RunContext, request: dict, job_id: str, scratch_dir: Path) -> Path:
     """Download what a merge needs from the job's dataset: every mask, the objects list and the review index."""
-    from foundry_api.blob import StagingArea, keys
-    from foundry_api.config import load_settings
+    from cvf_core.blob import StagingArea, keys
+    from cvf_core.settings import load_worker_settings
 
-    settings = load_settings()
+    settings = load_worker_settings()
     container = request.get("dataset_container") or settings.blob.dataset_container
     staged = scratch_dir / "merge" / job_id / "dataset"
     staged.mkdir(parents=True)

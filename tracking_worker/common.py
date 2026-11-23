@@ -9,7 +9,7 @@ import torch
 from checkpoints import ensure_checkpoint
 from envconfig import env_str
 
-from foundry_api.catalog import load_catalog
+from cvf_core.domain.catalog import load_catalog
 
 SAM2_ROOT = "/opt/sam2"
 CHECKPOINT_DIR = env_str("SAM2_CHECKPOINT_DIR", f"{SAM2_ROOT}/checkpoints")

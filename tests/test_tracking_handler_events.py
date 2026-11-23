@@ -2,7 +2,7 @@
 
 import threading
 
-from foundry_api.dispatch.messages import JobKind
+from cvf_core.queue.messages import JobKind
 from workers.handlers import tracking as handler
 from workers.runner import RunContext
 from workers.services import tracking_service as legacy

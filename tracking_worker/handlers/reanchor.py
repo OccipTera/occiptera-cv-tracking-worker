@@ -17,10 +17,10 @@ import threading
 from collections import deque
 from pathlib import Path
 
-from common_logging.worker_log import WorkerEventMapper
-from foundry_api.blob.client import BlobModifiedError
-from foundry_api.config.tunables import get_tunables
-from foundry_api.review_index import update_review_index, write_review_index
+from cvf_core.blob.client import BlobModifiedError
+from cvf_core.domain.review_index import update_review_index, write_review_index
+from cvf_core.logging.worker_log import WorkerEventMapper
+from cvf_core.settings.tunables import get_tunables
 from workers.envconfig import child_env
 from workers.events import legacy_sink
 from workers.handlers.tracking import stop_child_on_cancel
@@ -65,10 +65,10 @@ def _run_reanchor(ctx: RunContext) -> dict:
             raise NonRetryable("video.modified") from exc
 
         try:
-            from foundry_api.blob import StagingArea, keys
-            from foundry_api.config import load_settings
+            from cvf_core.blob import StagingArea, keys
+            from cvf_core.settings import load_worker_settings
 
-            settings = load_settings()
+            settings = load_worker_settings()
             ctx.report("staging", 5.0)
             items = request_items(request)
             first, last = frame_window(items, get_tunables().reanchor_max_span_frames)
@@ -130,8 +130,8 @@ def _run_reanchor(ctx: RunContext) -> dict:
 
 def _read_index_frame_count(blob, container: str, job_id: str) -> int | None:
     """The frame count in the job's review index, or None when it has none."""
-    from foundry_api.blob import keys
-    from foundry_api.review_index import INDEX_KEY, VERSION
+    from cvf_core.blob import keys
+    from cvf_core.domain.review_index import INDEX_KEY, VERSION
 
     try:
         index = json.loads(blob.download_bytes(container, keys.dataset_key(job_id, INDEX_KEY)))

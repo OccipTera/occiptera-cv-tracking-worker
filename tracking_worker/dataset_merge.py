@@ -19,7 +19,7 @@ from typing import Any
 
 from PIL import Image
 
-from foundry_api.overrides import _mask_bbox, _yolo_line
+from cvf_core.domain.overrides import _mask_bbox, _yolo_line
 
 _MASK_NAME = re.compile(r"^(\d{6})_obj(\d+)\.png$")
 

@@ -42,7 +42,7 @@ def main() -> int:
     import cv2
     import numpy as np
 
-    from foundry_api.blob import keys
+    from cvf_core.blob import keys
     from foundry_api.config import load_settings
     from foundry_api.config.container import build_container
 

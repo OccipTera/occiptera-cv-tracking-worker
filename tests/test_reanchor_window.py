@@ -5,7 +5,7 @@ import threading
 import cv2
 import numpy as np
 
-from foundry_api.dispatch.messages import JobKind
+from cvf_core.queue.messages import JobKind
 from workers.handlers.reanchor import _extract_frames, frame_window
 from workers.runner import RunContext
 

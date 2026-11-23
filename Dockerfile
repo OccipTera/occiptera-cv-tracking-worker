@@ -7,7 +7,7 @@
 # The base is plain Debian + Python: the PyTorch wheels carry their own CUDA libraries, and the
 # NVIDIA container runtime supplies the driver at start-up, so no CUDA base image is needed.
 # Only the default checkpoint is baked in; the others are downloaded on first use onto the
-# checkpoint volume (see workers/checkpoints.py and foundry_api/catalog.yaml).
+# checkpoint volume (see workers/checkpoints.py and cvf_core/domain/catalog.yaml).
 
 ARG PYTHON_IMAGE=python:3.12-slim-bookworm
 
@@ -52,7 +52,7 @@ RUN git clone --depth 1 https://github.com/facebookresearch/sam2.git /opt/sam2 \
     && pip install --no-build-isolation --no-deps . \
     && rm -rf /opt/sam2/.git /opt/sam2/checkpoints /opt/sam2/notebooks /opt/sam2/demo /opt/sam2/assets
 
-# The default checkpoint, verified. Keep these in step with the default model in foundry_api/catalog.yaml
+# The default checkpoint, verified. Keep these in step with the default model in cvf_core/domain/catalog.yaml
 # (a test checks that they are).
 ARG SAM2_CHECKPOINT_NAME=sam2.1_hiera_base_plus.pt
 ARG SAM2_CHECKPOINT_URL=https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_base_plus.pt
@@ -86,8 +86,8 @@ RUN chown -R app /opt/sam2/checkpoints
 
 # Worker code and the packages it imports. Tests are excluded by .dockerignore.
 COPY workers/ /opt/workers/
-COPY common_logging/ /opt/common_logging/
-COPY auth_core/ /opt/auth_core/
+# The shared core package (queue, blob, settings, domain, auth, logging).
+COPY packages/cvf_core/cvf_core/ /opt/cvf_core/
 COPY foundry_api/ /opt/foundry_api/
 
 ENV UPLOAD_DIR=/scratch \
