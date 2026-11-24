@@ -22,10 +22,11 @@ from common import (
     resolve_object_start_frames,
     sam2_autocast,
 )
-from envconfig import env_int, env_str
 from gpu_tuning import WriterPool, boundary_prompt_mode, chunk_frames, offload_state
 from PIL import Image
 from sam2.build_sam import build_sam2_video_predictor
+
+from cvf_core.worker.envconfig import env_int, env_str
 
 
 def create_annotations_xml(

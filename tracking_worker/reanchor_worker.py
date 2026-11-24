@@ -15,9 +15,10 @@ from common import (
     resolve_reanchor_output_dir,
     sam2_autocast,
 )
-from envconfig import env_int
 from PIL import Image
 from sam2.build_sam import build_sam2_video_predictor  # type: ignore
+
+from cvf_core.worker.envconfig import env_int
 
 
 # Load object manifest
