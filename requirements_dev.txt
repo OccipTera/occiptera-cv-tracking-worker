@@ -1,0 +1,11 @@
+# Everything the tests need (used by CI and local setup):
+#   pip install -r requirements_dev.txt
+# The tests import torch and numpy but never run a model, so the CPU build of PyTorch is enough.
+--extra-index-url https://download.pytorch.org/whl/cpu
+-r requirements_worker.txt
+-r requirements_core.txt
+pytest==9.1.1
+opencv-python-headless==5.0.0.93
+torch
+numpy
+pillow
