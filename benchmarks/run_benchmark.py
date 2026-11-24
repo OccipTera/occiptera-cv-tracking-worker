@@ -41,10 +41,10 @@ def main() -> int:
 
     import cv2
     import numpy as np
-
-    from cvf_core.blob import keys
     from foundry_api.config import load_settings
     from foundry_api.config.container import build_container
+
+    from cvf_core.blob import keys
 
     def call(method, path, body=None, headers=None):
         data = json.dumps(body).encode() if body is not None else None
