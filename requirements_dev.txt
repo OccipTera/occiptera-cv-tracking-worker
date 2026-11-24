@@ -9,3 +9,4 @@ opencv-python-headless==5.0.0.93
 torch
 numpy
 pillow
+ruff==0.15.12

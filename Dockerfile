@@ -101,7 +101,7 @@ COPY --from=build /opt/sam2 /opt/sam2
 RUN chown -R app /opt/sam2/checkpoints
 
 # Worker code and the packages it imports. Tests are excluded by .dockerignore.
-COPY services/tracking_worker/tracking_worker/ /opt/tracking_worker/
+COPY tracking_worker/ /opt/tracking_worker/
 # The shared core package (queue, blob, settings, domain, auth, logging), built in the "core" stage above.
 COPY --from=core /core/ /opt/
 
