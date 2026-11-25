@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-# The folder that holds the service package: services/<service>/ in the monorepo, the repository root after the split.
+# The repository root, which holds the service package.
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 for path in (SERVICE_ROOT, SERVICE_ROOT / "tracking_worker"):
     if str(path) not in sys.path:

@@ -1,7 +1,7 @@
 # Benchmarks
 
 `run_benchmark.py` measures a tracking run (and optionally a re-anchor) end to end
-on whatever stack it is pointed at. It is how the plan 06 numbers were taken.
+on whatever stack it is pointed at. It is how the published performance numbers were taken.
 
 1. Start the stack: Azurite (or an Azure storage account), Redis, the API with
    `AUTH_MODE=disabled`, and a tracking worker on the GPU under test
@@ -30,7 +30,7 @@ streams. It needs no GPU.
     python benchmarks/api_load.py --url http://127.0.0.1:18000 --redis-port 6379 --users 10 --seconds 60
 
 It prints per-endpoint p50/p95/p99/max, error counts, how many live events were published and received, and the API's
-event-loop lag before and after. Targets (plan 06): queries p95 under 100 ms, commands p95 under 300 ms, nothing over 1 s,
+event-loop lag before and after. Targets: queries p95 under 100 ms, commands p95 under 300 ms, nothing over 1 s,
 loop lag p99 under 20 ms. Run it against Azurite and a local Redis for repeatable numbers; against a real storage account
 the command times will differ because every write is a network call.
 

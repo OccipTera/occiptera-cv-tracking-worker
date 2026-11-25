@@ -1,4 +1,4 @@
-"""Re-anchor decodes only the frames it needs (plan 06 §4.6)."""
+"""Re-anchor decodes only the frames it needs."""
 
 import threading
 

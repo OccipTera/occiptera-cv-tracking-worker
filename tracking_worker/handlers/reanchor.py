@@ -1,4 +1,4 @@
-"""Re-anchor handler for the queue runner (plan 03).
+"""Re-anchor handler for the queue runner.
 
 Same work as the legacy poller's ``_run_reanchor_job``: stage the job's dataset
 from blob, extract the source frames, run ``reanchor_worker.py`` as a child
