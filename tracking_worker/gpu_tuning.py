@@ -1,4 +1,4 @@
-"""GPU worker tuning decisions (plan 06 §4.2, §4.4).
+"""GPU worker tuning decisions.
 
 Pure functions, no torch import, so the rules are unit-testable without a GPU.
 Every knob is an environment setting with an ``auto`` default.

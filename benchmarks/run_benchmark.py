@@ -1,4 +1,4 @@
-"""Repeatable tracking / re-anchor benchmark (plan 06 section 5, step 1).
+"""Repeatable tracking / re-anchor benchmark.
 
 Needs a running stack: the API, Azurite (or Azure), Redis, and a tracking worker
 on the GPU you want to measure (``jobs-tracking,jobs-reanchor``), plus a media

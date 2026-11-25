@@ -1,4 +1,4 @@
-"""Tracking handler for the queue runner (plan 03).
+"""Tracking handler for the queue runner.
 
 Same work as the legacy file poller's ``run_job`` - download the video, run
 ``multi_object_worker.py`` as a child process, publish the dataset - but driven
