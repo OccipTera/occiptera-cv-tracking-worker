@@ -13,10 +13,13 @@ DEFAULT_QUEUES = "jobs-tracking,jobs-reanchor"
 
 def load_handlers() -> dict:
     from tracking_worker.handlers.reanchor import run_reanchor
+    from tracking_worker.handlers.selftest import run_selftest
     from tracking_worker.handlers.tracking import run_tracking
     return {
         JobKind.TRACKING_RUN: run_tracking,
         JobKind.REANCHOR_RUN: run_reanchor,
+        # Machine-only: a GPU check the connector starts (never queued in the cloud, so it is not among DEFAULT_QUEUES).
+        JobKind.COMPUTE_SELFTEST: run_selftest,
     }
 
 
