@@ -235,7 +235,8 @@ def main():
 
     # SAM2
     print("Loading SAM2 video predictor...")
-    os.chdir(SAM2_ROOT)
+    if os.path.isdir(SAM2_ROOT):  # the container image; a bundle has SAM 2 as an installed package and stays where it is
+        os.chdir(SAM2_ROOT)
     
     config_file = MODEL_CONFIGS.get(model_id, MODEL_CONFIGS["base_plus"])
     checkpoint = prepare_checkpoint(config_file)
