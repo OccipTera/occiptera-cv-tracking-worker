@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-import sys
 import tempfile
 import threading
 from collections import deque
@@ -22,6 +21,7 @@ from cvf_core.blob.client import BlobModifiedError
 from cvf_core.domain.review_index import update_review_index, write_review_index
 from cvf_core.logging.worker_log import WorkerEventMapper
 from cvf_core.worker import job_io as legacy
+from cvf_core.worker.children import child_command
 from cvf_core.worker.events import legacy_sink
 from cvf_core.worker.runner import Cancelled, NonRetryable, RunContext
 from tracking_worker.dataset_merge import merge_subset
@@ -87,11 +87,11 @@ def _run_tracking(ctx: RunContext) -> dict:
 
             ctx.report("tracking", 0.0)
             process = subprocess.Popen(
-                [
-                    sys.executable, str(SCRIPT_DIR / "multi_object_worker.py"),
+                child_command(
+                    "tracking_worker.multi_object_worker", SCRIPT_DIR / "multi_object_worker.py",
                     video_path, str(objects_path), str(classes_path),
                     request["output_dir"], request["modelId"],
-                ],
+                ),
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
             )
             finished = threading.Event()

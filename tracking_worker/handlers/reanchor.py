@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-import sys
 import tempfile
 import threading
 from collections import deque
@@ -22,6 +21,7 @@ from cvf_core.domain.review_index import update_review_index, write_review_index
 from cvf_core.logging.worker_log import WorkerEventMapper
 from cvf_core.settings.tunables import get_tunables
 from cvf_core.worker import job_io as legacy
+from cvf_core.worker.children import child_command
 from cvf_core.worker.envconfig import child_env
 from cvf_core.worker.events import legacy_sink
 from cvf_core.worker.runner import Cancelled, NonRetryable, RunContext
@@ -175,14 +175,14 @@ def _reanchor_one(ctx, request, item, index, total, frames_dir, objects_path, cl
     bbox = item["bbox"]
     ctx.report("reanchoring", progress_from)
     process = subprocess.Popen(
-        [
-            sys.executable, str(SCRIPT_DIR / "reanchor_worker.py"),
+        child_command(
+            "tracking_worker.reanchor_worker", SCRIPT_DIR / "reanchor_worker.py",
             str(frames_dir), str(objects_path), str(classes_path),
             str(item["object_id"]), str(item["class_id"]), str(item["start_frame"]),
             str(frame_count - 1),
             str(int(bbox["x1"])), str(int(bbox["y1"])), str(int(bbox["x2"])), str(int(bbox["y2"])),
             str(dataset_dir), str(request.get("modelId") or "base_plus"),
-        ],
+        ),
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
         # The frames on disk start at this video frame (the worker maps indexes back).
         env=child_env(REANCHOR_FRAME_OFFSET=str(frame_offset)),
