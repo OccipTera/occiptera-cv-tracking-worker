@@ -6,10 +6,10 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from checkpoints import ensure_checkpoint
 
 from cvf_core.domain.catalog import load_catalog
 from cvf_core.worker.envconfig import env_str
+from tracking_worker.checkpoints import ensure_checkpoint
 
 SAM2_ROOT = "/opt/sam2"
 CHECKPOINT_DIR = env_str("SAM2_CHECKPOINT_DIR", f"{SAM2_ROOT}/checkpoints")
@@ -45,7 +45,7 @@ def resolve_model_config(model_id):
 
 def configure_cuda_math():
     """Enable TF32 matmuls on Ampere and newer (a free speed-up; no-op elsewhere)."""
-    from gpu_tuning import tf32_enabled
+    from tracking_worker.gpu_tuning import tf32_enabled
 
     if torch.cuda.is_available() and tf32_enabled(torch.cuda.get_device_capability()):
         torch.backends.cuda.matmul.allow_tf32 = True
@@ -53,9 +53,8 @@ def configure_cuda_math():
 
 
 def _autocast_dtype_name():
-    from gpu_tuning import autocast_dtype
-
     from cvf_core.worker.envconfig import env_str
+    from tracking_worker.gpu_tuning import autocast_dtype
 
     capability = torch.cuda.get_device_capability() if torch.cuda.is_available() else None
     return autocast_dtype(capability, env_str("SAM2_AUTOCAST_DTYPE", "auto"))

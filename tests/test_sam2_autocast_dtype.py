@@ -163,11 +163,11 @@ def _find_inference_calls(tree):
 
 
 def _imports_sam2_autocast_from_common(tree):
-    """True if the module has `from common import ... sam2_autocast ...`."""
+    """True if the module has `from common import ... sam2_autocast ...` (or from tracking_worker.common)."""
     for node in ast.walk(tree):
         if not isinstance(node, ast.ImportFrom):
             continue
-        if node.module != "common":
+        if node.module not in ("common", "tracking_worker.common"):
             continue
         for alias in node.names:
             if alias.name == "sam2_autocast":
