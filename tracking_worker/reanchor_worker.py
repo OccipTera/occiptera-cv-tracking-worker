@@ -181,7 +181,8 @@ def main():
         print("End frame must be >= start frame.")
         sys.exit(1)
 
-    os.chdir(SAM2_ROOT)
+    if os.path.isdir(SAM2_ROOT):  # the container image; a bundle has SAM 2 as an installed package and stays where it is
+        os.chdir(SAM2_ROOT)
 
     frames = get_frames(frames_dir)
 
