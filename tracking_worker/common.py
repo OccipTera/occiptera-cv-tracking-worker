@@ -29,6 +29,10 @@ DEFAULT_MODEL_ID = load_catalog().default_tracking_model.id
 
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png")
 
+# JPEG quality of the review pictures (`previews/{frame}.jpg`) of new runs. 85 is about half the size of 95 and the
+# difference is not visible under the drawn masks; `SAM2_PREVIEW_JPEG_QUALITY` overrides it. Pictures already stored keep theirs.
+PREVIEW_JPEG_QUALITY = 85
+
 
 def prepare_checkpoint(model_config):
     """Make sure the model's checkpoint file is on disk (download and verify it if not); returns its path."""

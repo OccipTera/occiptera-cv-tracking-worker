@@ -13,6 +13,7 @@ from sam2.build_sam import build_sam2_video_predictor
 from cvf_core.worker.envconfig import env_int, env_str
 from tracking_worker.common import (
     MODEL_CONFIGS,
+    PREVIEW_JPEG_QUALITY,
     SAM2_ROOT,
     bbox_to_yolo,
     canonicalize_class_names,
@@ -114,7 +115,7 @@ def write_frame_outputs(preview_dir, labels_dir, mask_dir, frame_idx, overlay, y
 
 
 def write_empty_frame(
-    frame_idx, frame_array, preview_dir, labels_dir, frame_sizes, frame_annotations, quality=95
+    frame_idx, frame_array, preview_dir, labels_dir, frame_sizes, frame_annotations, quality=PREVIEW_JPEG_QUALITY
 ):
     """Write a preview + empty label row for a frame with no tracked objects.
 
@@ -276,7 +277,7 @@ def main():
     offload_state_to_cpu = offload_state(
         env_str("SAM2_OFFLOAD_STATE_TO_CPU", "auto"), free_vram, len(objects), chunk_size
     )
-    preview_quality = env_int("SAM2_PREVIEW_JPEG_QUALITY", 95, minimum=1)
+    preview_quality = env_int("SAM2_PREVIEW_JPEG_QUALITY", PREVIEW_JPEG_QUALITY, minimum=1)
     writers = WriterPool(
         threads=env_int("SAM2_WRITER_THREADS", 4, minimum=1),
         max_pending=env_int("SAM2_WRITER_QUEUE", 64, minimum=1),
