@@ -47,7 +47,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     pillow==13.0.0 \
     opencv-python-headless==5.0.0.93 \
     matplotlib==3.11.1 \
-    hydra-core==1.3.5 \
+    hydra-core==1.3.7 \
     iopath==0.1.10 \
     tqdm==4.70.0 \
     decord==0.6.0 \
@@ -85,7 +85,9 @@ ENV PYTHONUNBUFFERED=1 \
     NVIDIA_VISIBLE_DEVICES=all \
     NVIDIA_DRIVER_CAPABILITIES=compute,utility
 
+# The upgrade takes the Debian security fixes that the base image does not carry yet.
 RUN apt-get update \
+    && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends ffmpeg libgl1 libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
 
