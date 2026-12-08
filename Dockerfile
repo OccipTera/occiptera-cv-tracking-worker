@@ -102,6 +102,9 @@ RUN chown -R app /opt/sam2/checkpoints
 
 # Worker code and the packages it imports. Tests are excluded by .dockerignore.
 COPY tracking_worker/ /opt/tracking_worker/
+# No local defaults in the image: the package's appsettings.json points at the emulators and is left out of the build. A
+# container takes its settings from its environment and the settings store only.
+COPY appsettings.image.json /opt/tracking_worker/appsettings.json
 # The shared core package (queue, blob, settings, domain, auth, logging), built in the "core" stage above.
 COPY --from=core /core/ /opt/
 
