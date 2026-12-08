@@ -47,7 +47,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     pillow==13.0.0 \
     opencv-python-headless==5.0.0.93 \
     matplotlib==3.11.1 \
-    hydra-core==1.3.7 \
+    hydra-core==1.3.8 \
     iopath==0.1.10 \
     tqdm==4.70.0 \
     decord==0.6.0 \
