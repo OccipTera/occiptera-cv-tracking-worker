@@ -6,6 +6,8 @@ import io
 import pytest
 from checkpoints import CheckpointError, ensure_checkpoint, file_sha256
 
+from cvf_core.downloads import DownloadError
+
 PAYLOAD = b"not a real model" * 1000
 DIGEST = hashlib.sha256(PAYLOAD).hexdigest()
 URL = "https://example.test/model.pt"
@@ -51,6 +53,14 @@ def test_a_download_with_the_wrong_hash_is_discarded(tmp_path):
     with pytest.raises(CheckpointError, match="SHA-256"):
         ensure_checkpoint(str(target), URL, DIGEST, opener=_opener(b"tampered"))
     assert list(tmp_path.iterdir()) == []
+
+
+def test_a_wrong_hash_raises_checkpoint_error_not_download_error(tmp_path):
+    target = tmp_path / "model.pt"
+    with pytest.raises(CheckpointError) as excinfo:
+        ensure_checkpoint(str(target), URL, DIGEST, opener=_opener(b"tampered"))
+    assert not isinstance(excinfo.value, DownloadError)
+    assert str(excinfo.value) == f"Downloaded {target.name} does not match its expected SHA-256; it was discarded."
 
 
 def test_a_failed_download_leaves_no_file_behind(tmp_path):
