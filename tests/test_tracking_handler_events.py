@@ -44,9 +44,13 @@ def test_stdout_lines_map_to_catalogue_events(monkeypatch):
     assert result == {"frames": 4, "totalFrames": 4}
     names = [e["event"] for e in events]
     assert "tracking.started" in names
-    assert "worker.output" in names
+    assert "worker.output" not in names
     assert "tracking.progress" in names
     assert "tracking.completed" in names
     # Per-frame lines never reach the live stream.
     assert not any(e["message"].startswith("Frame ") for e in events)
+    # Nothing a user sees names a path, an exit code or a tool: only fixed, plain sentences.
+    messages = " | ".join(e["message"] for e in events)
+    for bad in ("exit", "code 0", "/tmp", "video.mp4", "Objects:", "prompt box"):
+        assert bad not in messages, messages
     assert ctx.snapshot()["progress"] is not None

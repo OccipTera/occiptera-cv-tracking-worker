@@ -52,7 +52,7 @@ def _run_reanchor(ctx: RunContext) -> dict:
         request["output_dir"] = str(dataset_dir)
 
         legacy._write_job_log(
-            log_file, operation_id, "Re-anchor worker starting",
+            log_file, operation_id, "Re-anchoring started.",
             event="worker_started", nats_event="reanchor.started", tenant_id=tenant_id,
         )
         ctx.report("downloading", 0.0)
@@ -122,7 +122,7 @@ def _run_reanchor(ctx: RunContext) -> dict:
             write_review_index(dataset_dir)
         legacy._publish_dataset(request, dataset_job_id, log_file, delete_missing=not partial)
         legacy._write_job_log(
-            log_file, operation_id, "Re-anchor worker finished",
+            log_file, operation_id, "Re-anchoring finished.",
             event="worker_finished", nats_event="reanchor.completed", tenant_id=tenant_id,
         )
         return {"frames": frame_count}
@@ -219,7 +219,7 @@ def _reanchor_one(ctx, request, item, index, total, frames_dir, objects_path, cl
         raise Cancelled()
     if process.returncode != 0:
         legacy._write_job_log(
-            log_file, operation_id, f"Re-anchor worker exited with code {process.returncode}",
+            log_file, operation_id, "Re-anchoring failed.",
             level="error", event="worker_finished", nats_event="reanchor.failed",
             tenant_id=tenant_id, exit_code=process.returncode, error_category="worker_crash",
         )
