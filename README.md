@@ -1,6 +1,6 @@
 # occiptera-cv-tracking-worker
 
-The CV Foundry tracking worker (GPU). It runs SAM 2: it tracks the objects a job was started for
+The OccipLab tracking worker (GPU). It runs SAM 2: it tracks the objects a job was started for
 through the video, and re-anchors a track when a correction moves it. It takes its work from the
 Storage Queues `jobs-tracking` and `jobs-reanchor` and runs as the Azure Container Apps Job
 `cvf-<env>-tracking` on the T4 profile: the job scales from zero on its queues, one execution handles
@@ -41,5 +41,5 @@ repository's `publish-bundle.yml`; this repository only starts it.
    tag name and that the commit is on `development`, reads the core tag from `requirements_core.txt`
    (`scripts/bundle_dispatch.py`) and starts `publish-bundle.yml` with role `tracking`, the version, the tag and the core tag.
 3. The owner approves that run on the infrastructure repository's environment. When it succeeds, it opens a pull request in
-   the API repository that pins the new version and its manifest hash in `foundry_api/compute/bundles.yaml`; the owner reviews
+   the API repository that pins the new version and its manifest hash in `occiplab_api/compute/bundles.yaml`; the owner reviews
    and merges it. Until then the API keeps serving the previous version.

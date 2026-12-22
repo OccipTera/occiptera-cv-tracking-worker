@@ -15,7 +15,7 @@ from tracking_worker.checkpoints import ensure_checkpoint
 SAM2_ROOT = env_str("SAM2_ROOT", "/opt/sam2")
 CHECKPOINT_DIR = env_str("SAM2_CHECKPOINT_DIR", f"{SAM2_ROOT}/checkpoints")
 
-# Map model IDs to checkpoint files and config paths (the list lives in foundry_api/catalog.yaml).
+# Map model IDs to checkpoint files and config paths (the list lives in occiplab_api/catalog.yaml).
 MODEL_CONFIGS = {
     model.id: {
         "checkpoint": f"{CHECKPOINT_DIR}/{model.checkpoint}",
