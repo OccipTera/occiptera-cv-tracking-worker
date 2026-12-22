@@ -61,7 +61,7 @@ def _run_tracking(ctx: RunContext) -> dict:
         request["output_dir"] = str(output_dir)
 
         legacy._write_job_log(
-            log_file, job_id, "Worker process starting",
+            log_file, job_id, "Tracking started.",
             event="worker_started", nats_event="tracking.started", tenant_id=tenant_id,
         )
         ctx.report("downloading", 0.0)
@@ -152,7 +152,7 @@ def _run_tracking(ctx: RunContext) -> dict:
                 raise Cancelled()
             if process.returncode != 0:
                 legacy._write_job_log(
-                    log_file, job_id, f"Worker process exited with code {process.returncode}",
+                    log_file, job_id, "Tracking failed.",
                     level="error", event="worker_finished", nats_event="tracking.failed",
                     tenant_id=tenant_id, exit_code=process.returncode, error_category="worker_crash",
                 )
@@ -169,10 +169,8 @@ def _run_tracking(ctx: RunContext) -> dict:
                 # The review index lets the API serve Review without downloading the dataset.
                 write_review_index(request["output_dir"])
                 legacy._publish_dataset(request, job_id, log_file)
-            legacy._write_job_log(
-                log_file, job_id, f"Worker process exited with code {process.returncode}",
-                event="worker_finished", nats_event="worker.output", tenant_id=tenant_id,
-            )
+            # A clean exit is not news to the user: the run's own completion says it. Kept in the job's file only.
+            legacy._append_job_log(log_file, job_id, "Worker process finished", event="worker_finished")
             return {"frames": high_water, "totalFrames": video_total}
         finally:
             legacy._remove_cached_video(request, job_id)
@@ -216,7 +214,7 @@ def stop_child_on_cancel(ctx, process, finished, log_file, job_id, tenant_id) ->
         if ctx.cancel_event.wait(0.5):
             if process.poll() is None:
                 legacy._write_job_log(
-                    log_file, job_id, "Tracking job stopped by user.", level="warning",
+                    log_file, job_id, "The job was stopped.", level="warning",
                     event="job_stopped", nats_event="job.stopped", tenant_id=tenant_id,
                 )
                 process.terminate()
