@@ -41,8 +41,8 @@ def main() -> int:
 
     import cv2
     import numpy as np
-    from foundry_api.config import load_settings
-    from foundry_api.config.container import build_container
+    from occiplab_api.config import load_settings
+    from occiplab_api.config.container import build_container
 
     from cvf_core.blob import keys
 
