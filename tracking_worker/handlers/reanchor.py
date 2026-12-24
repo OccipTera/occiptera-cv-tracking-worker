@@ -1,4 +1,4 @@
-"""Re-anchor handler for the queue runner (plan 03).
+"""Re-anchor handler for the queue runner.
 
 Same work as the legacy poller's ``_run_reanchor_job``: stage the job's dataset
 from blob, extract the source frames, run ``reanchor_worker.py`` as a child
@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-import sys
 import tempfile
 import threading
 from collections import deque
@@ -22,6 +21,7 @@ from cvf_core.domain.review_index import update_review_index, write_review_index
 from cvf_core.logging.worker_log import WorkerEventMapper
 from cvf_core.settings.tunables import get_tunables
 from cvf_core.worker import job_io as legacy
+from cvf_core.worker.children import child_command
 from cvf_core.worker.envconfig import child_env
 from cvf_core.worker.events import legacy_sink
 from cvf_core.worker.runner import Cancelled, NonRetryable, RunContext
@@ -52,7 +52,7 @@ def _run_reanchor(ctx: RunContext) -> dict:
         request["output_dir"] = str(dataset_dir)
 
         legacy._write_job_log(
-            log_file, operation_id, "Re-anchor worker starting",
+            log_file, operation_id, "Re-anchoring started.",
             event="worker_started", nats_event="reanchor.started", tenant_id=tenant_id,
         )
         ctx.report("downloading", 0.0)
@@ -122,7 +122,7 @@ def _run_reanchor(ctx: RunContext) -> dict:
             write_review_index(dataset_dir)
         legacy._publish_dataset(request, dataset_job_id, log_file, delete_missing=not partial)
         legacy._write_job_log(
-            log_file, operation_id, "Re-anchor worker finished",
+            log_file, operation_id, "Re-anchoring finished.",
             event="worker_finished", nats_event="reanchor.completed", tenant_id=tenant_id,
         )
         return {"frames": frame_count}
@@ -175,14 +175,14 @@ def _reanchor_one(ctx, request, item, index, total, frames_dir, objects_path, cl
     bbox = item["bbox"]
     ctx.report("reanchoring", progress_from)
     process = subprocess.Popen(
-        [
-            sys.executable, str(SCRIPT_DIR / "reanchor_worker.py"),
+        child_command(
+            "tracking_worker.reanchor_worker", SCRIPT_DIR / "reanchor_worker.py",
             str(frames_dir), str(objects_path), str(classes_path),
             str(item["object_id"]), str(item["class_id"]), str(item["start_frame"]),
             str(frame_count - 1),
             str(int(bbox["x1"])), str(int(bbox["y1"])), str(int(bbox["x2"])), str(int(bbox["y2"])),
             str(dataset_dir), str(request.get("modelId") or "base_plus"),
-        ],
+        ),
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
         # The frames on disk start at this video frame (the worker maps indexes back).
         env=child_env(REANCHOR_FRAME_OFFSET=str(frame_offset)),
@@ -219,7 +219,7 @@ def _reanchor_one(ctx, request, item, index, total, frames_dir, objects_path, cl
         raise Cancelled()
     if process.returncode != 0:
         legacy._write_job_log(
-            log_file, operation_id, f"Re-anchor worker exited with code {process.returncode}",
+            log_file, operation_id, "Re-anchoring failed.",
             level="error", event="worker_finished", nats_event="reanchor.failed",
             tenant_id=tenant_id, exit_code=process.returncode, error_category="worker_crash",
         )

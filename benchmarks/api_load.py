@@ -6,7 +6,7 @@ Redis streams the API serves, so the API's fan-out (server-sent events) is exerc
     python benchmarks/api_load.py --url http://127.0.0.1:18000 --redis-port 26379 --users 10 --seconds 60
 
 Prints one JSON document: per-endpoint count, p50/p95/p99/max in milliseconds, error counts, and the
-API's own event-loop lag from /health/ready before and after. The plan 06 targets: queries p95 under
+API's own event-loop lag from /health/ready before and after. The targets: queries p95 under
 100 ms, commands p95 under 300 ms, no request over 1 s, event-loop lag p99 under 20 ms.
 """
 

@@ -1,4 +1,4 @@
-"""The tracking image build files agree with the code they package (plan 10)."""
+"""The tracking image build files agree with the code they package."""
 
 import re
 from pathlib import Path
@@ -9,8 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _dockerfile() -> Path:
-    # The repository root in both layouts: the monorepo's backend/Dockerfile.tracking and the repository's Dockerfile.
-    return ROOT / "Dockerfile" if (ROOT / "Dockerfile").is_file() else ROOT.parents[1] / "Dockerfile.tracking"
+    return ROOT / "Dockerfile"
 
 
 def _arg(name: str) -> str:

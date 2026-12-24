@@ -1,4 +1,4 @@
-"""Repeatable tracking / re-anchor benchmark (plan 06 section 5, step 1).
+"""Repeatable tracking / re-anchor benchmark.
 
 Needs a running stack: the API, Azurite (or Azure), Redis, and a tracking worker
 on the GPU you want to measure (``jobs-tracking,jobs-reanchor``), plus a media
@@ -41,8 +41,8 @@ def main() -> int:
 
     import cv2
     import numpy as np
-    from foundry_api.config import load_settings
-    from foundry_api.config.container import build_container
+    from occiplab_api.config import load_settings
+    from occiplab_api.config.container import build_container
 
     from cvf_core.blob import keys
 

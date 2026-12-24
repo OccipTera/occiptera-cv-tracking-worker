@@ -1,4 +1,4 @@
-"""Tracking handler for the queue runner (plan 03).
+"""Tracking handler for the queue runner.
 
 Same work as the legacy file poller's ``run_job`` - download the video, run
 ``multi_object_worker.py`` as a child process, publish the dataset - but driven
@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-import sys
 import tempfile
 import threading
 from collections import deque
@@ -22,6 +21,7 @@ from cvf_core.blob.client import BlobModifiedError
 from cvf_core.domain.review_index import update_review_index, write_review_index
 from cvf_core.logging.worker_log import WorkerEventMapper
 from cvf_core.worker import job_io as legacy
+from cvf_core.worker.children import child_command
 from cvf_core.worker.events import legacy_sink
 from cvf_core.worker.runner import Cancelled, NonRetryable, RunContext
 from tracking_worker.dataset_merge import merge_subset
@@ -61,7 +61,7 @@ def _run_tracking(ctx: RunContext) -> dict:
         request["output_dir"] = str(output_dir)
 
         legacy._write_job_log(
-            log_file, job_id, "Worker process starting",
+            log_file, job_id, "Tracking started.",
             event="worker_started", nats_event="tracking.started", tenant_id=tenant_id,
         )
         ctx.report("downloading", 0.0)
@@ -87,11 +87,11 @@ def _run_tracking(ctx: RunContext) -> dict:
 
             ctx.report("tracking", 0.0)
             process = subprocess.Popen(
-                [
-                    sys.executable, str(SCRIPT_DIR / "multi_object_worker.py"),
+                child_command(
+                    "tracking_worker.multi_object_worker", SCRIPT_DIR / "multi_object_worker.py",
                     video_path, str(objects_path), str(classes_path),
                     request["output_dir"], request["modelId"],
-                ],
+                ),
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
             )
             finished = threading.Event()
@@ -152,7 +152,7 @@ def _run_tracking(ctx: RunContext) -> dict:
                 raise Cancelled()
             if process.returncode != 0:
                 legacy._write_job_log(
-                    log_file, job_id, f"Worker process exited with code {process.returncode}",
+                    log_file, job_id, "Tracking failed.",
                     level="error", event="worker_finished", nats_event="tracking.failed",
                     tenant_id=tenant_id, exit_code=process.returncode, error_category="worker_crash",
                 )
@@ -169,10 +169,8 @@ def _run_tracking(ctx: RunContext) -> dict:
                 # The review index lets the API serve Review without downloading the dataset.
                 write_review_index(request["output_dir"])
                 legacy._publish_dataset(request, job_id, log_file)
-            legacy._write_job_log(
-                log_file, job_id, f"Worker process exited with code {process.returncode}",
-                event="worker_finished", nats_event="worker.output", tenant_id=tenant_id,
-            )
+            # A clean exit is not news to the user: the run's own completion says it. Kept in the job's file only.
+            legacy._append_job_log(log_file, job_id, "Worker process finished", event="worker_finished")
             return {"frames": high_water, "totalFrames": video_total}
         finally:
             legacy._remove_cached_video(request, job_id)
@@ -216,7 +214,7 @@ def stop_child_on_cancel(ctx, process, finished, log_file, job_id, tenant_id) ->
         if ctx.cancel_event.wait(0.5):
             if process.poll() is None:
                 legacy._write_job_log(
-                    log_file, job_id, "Tracking job stopped by user.", level="warning",
+                    log_file, job_id, "The job was stopped.", level="warning",
                     event="job_stopped", nats_event="job.stopped", tenant_id=tenant_id,
                 )
                 process.terminate()

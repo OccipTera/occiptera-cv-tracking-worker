@@ -1,0 +1,11 @@
+# The tracking role's runtime bundle for a user's own machine (design 10 section 7): what the shared builder packs.
+# It is built from a bundle-vX.Y.Z tag on a commit of development by the infrastructure repository's publish-bundle.yml (see the README,
+# "Release a bundle"); the version is the tag's, so this file carries none.
+role: tracking
+entryModule: tracking_worker.main
+python: "3.12"
+lockFile: bundle.lock.txt
+torch: { version: "2.13.0", vision: "0.28.0", cuda: "13.0" }
+codePackages: [tracking_worker, cvf_core]
+# No model file is shipped: the SAM 2 checkpoint is fetched once on first use into the connector's model folder (tracking_worker/checkpoints.py,
+# https only, checked against the SHA-256 in the model catalogue).

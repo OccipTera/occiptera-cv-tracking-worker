@@ -4,7 +4,11 @@ import sys
 
 import numpy as np
 import torch
-from common import (
+from PIL import Image
+from sam2.build_sam import build_sam2_video_predictor  # type: ignore
+
+from cvf_core.worker.envconfig import env_int
+from tracking_worker.common import (
     SAM2_ROOT,
     bbox_to_yolo,
     get_frames,
@@ -15,9 +19,6 @@ from common import (
     resolve_reanchor_output_dir,
     sam2_autocast,
 )
-from envconfig import env_int
-from PIL import Image
-from sam2.build_sam import build_sam2_video_predictor  # type: ignore
 
 
 # Load object manifest
@@ -180,7 +181,8 @@ def main():
         print("End frame must be >= start frame.")
         sys.exit(1)
 
-    os.chdir(SAM2_ROOT)
+    if os.path.isdir(SAM2_ROOT):  # the container image; a bundle has SAM 2 as an installed package and stays where it is
+        os.chdir(SAM2_ROOT)
 
     frames = get_frames(frames_dir)
 

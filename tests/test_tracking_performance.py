@@ -10,7 +10,7 @@ passed no offload flags at all.
 
 The worker-side fixes: CPU state offload in both workers and single-pass
 frame decoding in the multi-object worker. (The API-side watchdog fix is
-covered in ``foundry_api/tests/test_tracking_watchdog.py``.)
+covered in ``occiplab_api/tests/test_tracking_watchdog.py``.)
 
 ``sam2`` and ``torch`` are not installed in the local dev environment, so
 these tests parse the worker sources with the stdlib ``ast`` module and
