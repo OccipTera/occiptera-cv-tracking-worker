@@ -226,3 +226,39 @@ def test_a_subset_with_no_labels_returns_zero_frames_without_raising(tmp_path):
     assert result.written_masks == 1
     # Nothing was rebuilt: the old labels are untouched (there were none) and no objects.json rewrite.
     assert not (dataset_dir / "labels").exists()
+
+
+def _oversized_png(path: Path) -> None:
+    """A tiny file that declares far more pixels than the mask reader allows."""
+    Image.new("L", (9000, 9000), 255).save(path)  # 81 M pixels, a few tens of KB on disk
+
+
+def test_an_oversized_mask_is_left_out_of_the_labels_and_does_not_stop_the_merge(tmp_path):
+    dataset_dir = tmp_path / "dataset"
+    subset_dir = tmp_path / "subset"
+    _build_staged(dataset_dir)
+    _build_subset(subset_dir)
+    _oversized_png(subset_dir / "masks" / "000002_obj2.png")
+
+    result = merge_subset(dataset_dir, subset_dir, {2}, OBJECTS)
+
+    assert result.frame_count == FRAMES
+    labels = dataset_dir / "labels"
+    frame2 = (labels / "000002.txt").read_text(encoding="utf-8").splitlines()
+    assert _yolo_line(1, NEW_BOX_2) not in frame2  # the unusable mask gives no box
+    assert _yolo_line(0, OLD_BOXES[1]) in frame2  # the other objects of the frame are kept
+    assert _yolo_line(1, NEW_BOX_2) in (labels / "000003.txt").read_text(encoding="utf-8").splitlines()
+
+
+def test_the_frame_size_comes_from_the_previews_when_the_first_mask_is_unusable(tmp_path):
+    dataset_dir = tmp_path / "dataset"
+    subset_dir = tmp_path / "subset"
+    _build_staged(dataset_dir)
+    _build_subset(subset_dir)
+    for frame in range(FRAMES):
+        _oversized_png(subset_dir / "masks" / f"{frame:06d}_obj2.png")
+
+    result = merge_subset(dataset_dir, subset_dir, {2}, OBJECTS)
+
+    assert result.frame_count == FRAMES
+    assert _yolo_line(0, OLD_BOXES[1]) in (dataset_dir / "labels" / "000000.txt").read_text(encoding="utf-8")
