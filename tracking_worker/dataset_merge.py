@@ -19,6 +19,7 @@ from typing import Any
 
 from PIL import Image
 
+from cvf_core.domain.mask_io import read_mask_size
 from cvf_core.domain.overrides import _mask_bbox, _yolo_line
 
 _MASK_NAME = re.compile(r"^(\d{6})_obj(\d+)\.png$")
@@ -34,14 +35,19 @@ class MergeResult:
 
 
 def _frame_size(subset_dir: Path, masks_dir: Path) -> tuple[int, int] | None:
-    for folder, pattern in ((masks_dir, "*.png"), (subset_dir / "previews", "*.jpg")):
-        first = next(iter(sorted(folder.glob(pattern))), None) if folder.is_dir() else None
-        if first is not None:
-            try:
-                with Image.open(first) as image:
-                    return image.size
-            except (OSError, ValueError):
-                continue
+    first = next(iter(sorted(masks_dir.glob("*.png"))), None) if masks_dir.is_dir() else None
+    if first is not None:
+        size = read_mask_size(first)  # bounded: PNG only, mode and pixel cap checked from the header
+        if size is not None:
+            return size
+    previews = subset_dir / "previews"
+    first = next(iter(sorted(previews.glob("*.jpg"))), None) if previews.is_dir() else None
+    if first is not None:
+        try:
+            with Image.open(first) as image:
+                return image.size
+        except (OSError, ValueError, Image.DecompressionBombError):
+            return None
     return None
 
 

@@ -136,12 +136,14 @@ def get_frames(frames_dir) -> list[Path]:
 
 
 def mask_to_bbox(mask):
-    ys, xs = np.where(mask > 0)
-
-    if len(xs) == 0:
+    # any() per axis: memory is the mask itself, not two int64 arrays of every foreground pixel.
+    foreground = mask > 0
+    xs = np.flatnonzero(foreground.any(axis=0))
+    if xs.size == 0:
         return None
+    ys = np.flatnonzero(foreground.any(axis=1))
 
-    return (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
+    return (int(xs[0]), int(ys[0]), int(xs[-1]) + 1, int(ys[-1]) + 1)
 
 
 def bbox_to_yolo(bbox, width, height):

@@ -7,6 +7,7 @@ import torch
 from PIL import Image
 from sam2.build_sam import build_sam2_video_predictor  # type: ignore
 
+from cvf_core.domain.mask_io import read_mask
 from cvf_core.worker.envconfig import env_int
 from tracking_worker.common import (
     SAM2_ROOT,
@@ -87,7 +88,10 @@ def rebuild_frame_labels(
             continue
 
         class_id = object_classes[obj_id]
-        mask = np.array(Image.open(mask_path))
+        # Bounded read: a mask that is too large, not a PNG, not 1-bit/grey/palette or not the frame's size is skipped.
+        mask = read_mask(mask_path, width, height)
+        if mask is None:
+            continue
         mask = mask > 0
         bbox = mask_to_bbox(mask)
         if bbox is None:
